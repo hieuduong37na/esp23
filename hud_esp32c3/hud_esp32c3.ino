@@ -1,15 +1,22 @@
 /*
   HUD ESP32-C3 + TFT ST7789: ngay gio, chi duong, canh bao toc do
-  App: Chronos (Android). Thu vien: ChronosESP32 (kem NimBLE-Arduino, ESP32Time),
-  Adafruit GFX, Adafruit ST7735 and ST7789.
-
+  Dung voi app Android "HUD Speed". Thu vien: Adafruit GFX, Adafruit ST7735 and ST7789.
   Nut BOOT: nhan ngan = doi gioi han toc do; giu > 1 giay = lat hinh.
+
+  Giao thuc (moi lenh 1 dong, ket thuc '\n'):
+    S:65,50  toc do, gioi han      L:50  gioi han      T:<epoch gio dia phuong>
+    N:khoang cach|duong|tong       (N: rong = het chi duong)
+    I:<576 ky tu hex>              icon mui ten 48x48
 */
 #include <SPI.h>
 #include <Preferences.h>
+#include <sys/time.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/stream_buffer.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7789.h>
-#include <ChronosESP32.h>
+#include <BLEDevice.h>
+#include <BLEServer.h>
 
 #define PIN_SCLK 2
 #define PIN_MOSI 3
@@ -17,6 +24,9 @@
 #define PIN_DC   4
 #define PIN_RST  5
 #define PIN_BTN  9
+
+#define SERVICE_UUID "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
+#define RX_UUID      "6E400002-B5A3-F393-E0A9-E50E24DCCA9E"
 
 const int WARN_MARGIN = 5;
 const uint32_t SPEED_TIMEOUT = 10000;
@@ -30,7 +40,6 @@ const uint32_t SPEED_TIMEOUT = 10000;
 #define C_GRAY   0x7BEF
 
 Adafruit_ST7789 tft(&SPI, PIN_CS, PIN_DC, PIN_RST);
-ChronosESP32 watch("HUD-C3");
 Preferences prefs;
 
 const int LIMITS[] = {0, 30, 40, 50, 60, 70, 80, 90, 100, 120};
@@ -38,9 +47,15 @@ const int N_LIMITS = sizeof(LIMITS) / sizeof(LIMITS[0]);
 
 volatile int speedKmh = 0, limitKmh = 0;
 volatile uint32_t lastSpeed = 0;
-volatile bool hasSpeed = false, navDirty = true, iconDirty = false;
+volatile bool hasSpeed = false, navDirty = true;
 uint8_t mirrorMode = 0;
 bool forceRedraw = true;
+
+StreamBufferHandle_t rxStream;
+volatile bool connected = false;
+String navTitle, navRoad, navTotal;
+uint8_t navIcon[288];
+bool hasIcon = false;
 
 // ================== DU LIEU TU APP ==================
 void setSpeed(int v) {
@@ -49,40 +64,88 @@ void setSpeed(int v) {
   hasSpeed = true;
 }
 
-void configCB(Config config, uint32_t a, uint32_t b) {
-  if (config == CF_NAV_DATA) {
-    navDirty = true;
-    Navigation nav = watch.getNavigation();
-    Serial.printf("title=%s | dir=%s | speed=%s\n",
-                  nav.title.c_str(), nav.directions.c_str(), nav.speed.c_str());
-    if (nav.active && nav.speed.length() && isDigit(nav.speed[0]))
-      setSpeed(nav.speed.toInt());
+int hexVal(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  return 0;
+}
+
+void handleLine(const String& line) {
+  if (line.length() < 2 || line[1] != ':') return;
+  String v = line.substring(2);
+  switch (line[0]) {
+    case 'S': {
+      int comma = v.indexOf(',');
+      if (comma >= 0) limitKmh = constrain((int)v.substring(comma + 1).toInt(), 0, 199);
+      setSpeed(v.toInt());
+      break;
+    }
+    case 'L': limitKmh = constrain((int)v.toInt(), 0, 199); break;
+    case 'T': {
+      struct timeval tv = { (time_t)strtoul(v.c_str(), nullptr, 10), 0 };
+      settimeofday(&tv, nullptr);
+      break;
+    }
+    case 'N': {
+      int a = v.indexOf('|'), b = v.indexOf('|', a + 1);
+      if (a < 0 || b < 0) { navTitle = navRoad = navTotal = ""; hasIcon = false; }
+      else {
+        navTitle = v.substring(0, a);
+        navRoad  = v.substring(a + 1, b);
+        navTotal = v.substring(b + 1);
+      }
+      navDirty = true;
+      break;
+    }
+    case 'I':
+      if (v.length() == 576) {
+        for (int i = 0; i < 288; i++) navIcon[i] = (hexVal(v[2 * i]) << 4) | hexVal(v[2 * i + 1]);
+        hasIcon = true;
+        navDirty = true;
+      }
+      break;
   }
-  if (config == CF_NAV_ICON && a == 2) iconDirty = true;   // du 3 goi icon
 }
 
-// Lenh chu tu app HUD: "65,50", "65", "L:50", "T:<gio dia phuong, epoch>"
-bool parseText(const uint8_t* data, int len) {
-  if (len < 1 || len > 14 || !data[0] || !strchr("0123456789LST", data[0])) return false;
-  for (int i = 0; i < len; i++)
-    if (!data[i] || !strchr("0123456789,LST: \r\n", data[i])) return false;   // goi Chronos
-  String str;
-  for (int i = 0; i < len; i++) str += (char)data[i];
-  str.trim();
-  if (str.startsWith("T:")) { watch.setTime(strtoul(str.c_str() + 2, nullptr, 10)); return true; }
-  if (str.startsWith("L:")) { limitKmh = constrain((int)str.substring(2).toInt(), 0, 199); return true; }
-  if (str.startsWith("S:")) str = str.substring(2);
-  if (!str.length() || !isDigit(str[0])) return true;
-  int comma = str.indexOf(',');
-  if (comma >= 0) limitKmh = constrain((int)str.substring(comma + 1).toInt(), 0, 199);
-  setSpeed(str.toInt());
-  return true;
+void readBLE() {
+  static String line;
+  char c;
+  while (xStreamBufferReceive(rxStream, &c, 1, 0) == 1) {
+    if (c == '\n') { handleLine(line); line = ""; }
+    else if (line.length() < 700) line += c;
+  }
 }
 
-void rawCB(uint8_t* data, int len) {
-  // Thu vien Chronos coi byte dau la so thu tu goi; chu so ASCII se ghi tran bo dem.
-  // Dat ve 0 sau khi doc de thu vien ghi vao vung hop le.
-  if (parseText(data, len)) data[0] = 0;
+class ServerCB : public BLEServerCallbacks {
+  void onConnect(BLEServer*) override { connected = true; }
+  void onDisconnect(BLEServer*) override {
+    connected = false;
+    xStreamBufferSend(rxStream, "\n", 1, 0);   // bo dong dang do
+    BLEDevice::startAdvertising();
+  }
+};
+
+class RxCB : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic* ch) override {
+    String v = ch->getValue();
+    xStreamBufferSend(rxStream, v.c_str(), v.length(), pdMS_TO_TICKS(100));
+  }
+};
+
+void setupBLE() {
+  BLEDevice::init("HUD-C3");
+  BLEDevice::setMTU(185);
+  BLEServer* server = BLEDevice::createServer();
+  server->setCallbacks(new ServerCB());
+  BLEService* service = server->createService(SERVICE_UUID);
+  BLECharacteristic* rx = service->createCharacteristic(
+      RX_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
+  rx->setCallbacks(new RxCB());
+  service->start();
+  BLEAdvertising* adv = BLEDevice::getAdvertising();
+  adv->addServiceUUID(SERVICE_UUID);
+  adv->setScanResponse(true);
+  BLEDevice::startAdvertising();
 }
 
 // Font mac dinh khong co tieng Viet -> bo dau
@@ -167,22 +230,24 @@ void drawLimit(int limit) {
 void drawClock() {
   static String last;
   char buf[24] = "--:--  --/--/----";
-  if (watch.getYear() >= 2024)                  // app da dong bo gio
-    snprintf(buf, sizeof(buf), "%02d:%02d  %02d/%02d/%04d",
-             (int)watch.getHour(true), (int)watch.getMinute(),
-             (int)watch.getDay(), (int)watch.getMonth() + 1, (int)watch.getYear());
+  time_t now = time(nullptr);
+  if (now > 1700000000) {                       // app da dong bo gio
+    struct tm t;
+    gmtime_r(&now, &t);
+    strftime(buf, sizeof(buf), "%H:%M  %d/%m/%Y", &t);
+  }
   if (!forceRedraw && last == buf) return;
   last = buf;
   textAt(44, 6, 2, C_CYAN, buf);
 }
 
-void drawIcon(const Navigation& nav) {          // 48x48 phong len 72x72
+void drawIcon() {                               // 48x48 phong len 72x72
   uint16_t line[72];
   for (int dy = 0; dy < 72; dy++) {
     int y = dy * 2 / 3;
     for (int dx = 0; dx < 72; dx++) {
       int x = dx * 2 / 3;
-      bool on = nav.hasIcon && ((nav.icon[(y * 48 + x) / 8] >> (7 - x % 8)) & 1);
+      bool on = hasIcon && ((navIcon[(y * 48 + x) / 8] >> (7 - x % 8)) & 1);
       line[dx] = on ? C_WHITE : C_BLACK;
     }
     tft.drawRGBBitmap(4, 164 + dy, line, 72, 1);
@@ -190,21 +255,19 @@ void drawIcon(const Navigation& nav) {          // 48x48 phong len 72x72
 }
 
 void drawNav() {
-  Navigation nav = watch.getNavigation();
   tft.fillRect(0, 162, 320, 78, C_BLACK);
-  if (!nav.active) {
+  if (!navTitle.length() && !navRoad.length()) {
     textAt(40, 192, 2, C_GRAY, "Chua co chi duong");
     return;
   }
-  drawIcon(nav);
+  drawIcon();
   tft.setTextWrap(false);
-  textAt(84, 163, 3, C_YELLOW, boDau(nav.title).substring(0, 13));
-  String dir = boDau(nav.directions);
-  dir.replace("\n", " ");
-  textAt(84, 190, 2, C_WHITE, dir.substring(0, 19));
-  if (dir.length() > 19) textAt(84, 207, 2, C_WHITE, dir.substring(19, 38));
-  String total = boDau(nav.distance + " " + (nav.eta.length() ? nav.eta : nav.duration));
-  textAt(84, 225, 1, C_GRAY, total.substring(0, 38));
+  textAt(84, 163, 3, C_YELLOW, boDau(navTitle).substring(0, 13));
+  String road = boDau(navRoad);
+  road.replace("\n", " ");
+  textAt(84, 190, 2, C_WHITE, road.substring(0, 19));
+  if (road.length() > 19) textAt(84, 207, 2, C_WHITE, road.substring(19, 38));
+  textAt(84, 225, 1, C_GRAY, boDau(navTotal).substring(0, 38));
 }
 
 void updateScreen() {
@@ -221,7 +284,7 @@ void updateScreen() {
     else if (limit > 0 && speed >= limit - WARN_MARGIN) state = 2;
   }
   bool blink = state == 3 && (millis() / 300) % 2;
-  bool conn = watch.isConnected();
+  bool conn = connected;
   bool all = forceRedraw;
 
   if (all || conn != oConn) {
@@ -242,8 +305,8 @@ void updateScreen() {
     tft.setCursor(160 - strlen(msg) * 6, 137);
     tft.print(msg);
   }
-  if (all || navDirty || iconDirty) {
-    navDirty = iconDirty = false;
+  if (all || navDirty) {
+    navDirty = false;
     drawNav();
   }
   forceRedraw = false;
@@ -284,6 +347,7 @@ void handleButton() {
 void setup() {
   Serial.begin(115200);
   pinMode(PIN_BTN, INPUT_PULLUP);
+  rxStream = xStreamBufferCreate(2048, 1);
 
   SPI.begin(PIN_SCLK, -1, PIN_MOSI, -1);
   tft.init(240, 320);
@@ -295,27 +359,12 @@ void setup() {
   mirrorMode = prefs.getUChar("mirror", 0) % 3;
   limitKmh = prefs.getInt("limit", 0);
   applyMirror();
-
-  // Thong bao khoi dong: cho biet chuong trinh dung o buoc nao
-  textAt(10, 20, 2, C_WHITE, "1. Man hinh OK");
-  delay(1500);
-  Serial.printf("1. Man hinh OK, reset reason=%d\n", (int)esp_reset_reason());
-  textAt(10, 50, 2, C_WHITE, "2. Dang bat BLE...");
-
-  watch.setConfigurationCallback(configCB);
-  watch.setRawDataCallback(rawCB);
-  watch.begin();
-  watch.set24Hour(true);
-
-  Serial.println("3. BLE OK");
-  textAt(10, 80, 2, C_GREEN, "3. BLE OK");
-  delay(1500);
-  tft.fillScreen(C_BLACK);
+  setupBLE();
 }
 
 void loop() {
-  watch.loop();
+  readBLE();
   handleButton();
   updateScreen();
-  delay(20);
+  delay(10);
 }

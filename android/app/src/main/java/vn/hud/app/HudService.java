@@ -16,6 +16,8 @@ import android.media.AudioManager;
 import android.media.ToneGenerator;
 import android.os.*;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.TimeZone;
 import java.util.UUID;
@@ -35,6 +37,11 @@ public class HudService extends Service implements LocationListener {
     private PowerManager.WakeLock wakeLock;
     private ToneGenerator tone;
     private long lastFix;
+    private final ArrayDeque<byte[]> queue = new ArrayDeque<>();
+    private boolean writing;
+    private long writeStarted;
+    private int chunk = 20;
+    private String sentNav, sentIcon;
     private int tick;
     private boolean running, scanning;
 
@@ -117,6 +124,9 @@ public class HudService extends Service implements LocationListener {
 
     private void drop() {
         rx = null;
+        queue.clear();
+        writing = false;
+        chunk = 20;
         if (gatt != null) gatt.close();
         gatt = null;
     }
@@ -126,7 +136,7 @@ public class HudService extends Service implements LocationListener {
             handler.post(() -> {
                 if (!running) return;
                 if (state == BluetoothProfile.STATE_CONNECTED) {
-                    g.discoverServices();
+                    if (!g.requestMtu(185)) g.discoverServices();
                 } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
                     drop();
                     status = "Mất kết nối HUD";
@@ -134,38 +144,75 @@ public class HudService extends Service implements LocationListener {
                 }
             });
         }
+        @Override public void onMtuChanged(BluetoothGatt g, int mtu, int code) {
+            handler.post(() -> {
+                if (code == BluetoothGatt.GATT_SUCCESS) chunk = mtu - 3;
+                g.discoverServices();
+            });
+        }
         @Override public void onServicesDiscovered(BluetoothGatt g, int code) {
             handler.post(() -> {
                 BluetoothGattService s = g.getService(SERVICE);
                 rx = s == null ? null : s.getCharacteristic(RX);
                 tick = 0;
+                sentNav = sentIcon = null;
                 status = rx != null ? "Đã kết nối HUD" : "Không thấy dịch vụ HUD";
+            });
+        }
+        @Override public void onCharacteristicWrite(BluetoothGatt g, BluetoothGattCharacteristic c, int code) {
+            handler.post(() -> {
+                writing = false;
+                flush();
             });
         }
     };
 
-    private void send(String text) {
-        rx.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
-        rx.setValue(text.getBytes(StandardCharsets.US_ASCII));
-        gatt.writeCharacteristic(rx);
+    /** Xếp một dòng lệnh vào hàng đợi, cắt theo kích thước gói BLE. */
+    private void send(String line) {
+        byte[] data = (line + "\n").getBytes(StandardCharsets.UTF_8);
+        for (int i = 0; i < data.length; i += chunk) {
+            queue.add(Arrays.copyOfRange(data, i, Math.min(i + chunk, data.length)));
+        }
+        flush();
+    }
+
+    private void flush() {
+        if (writing || rx == null || gatt == null || queue.isEmpty()) return;
+        rx.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+        rx.setValue(queue.peek());
+        if (gatt.writeCharacteristic(rx)) {
+            queue.poll();
+            writing = true;
+            writeStarted = SystemClock.elapsedRealtime();
+        }
     }
 
     private final Runnable sender = new Runnable() {
         @Override public void run() {
             if (!running) return;
-            if (SystemClock.elapsedRealtime() - lastFix > 5000) speed = -1;
+            long up = SystemClock.elapsedRealtime();
+            if (up - lastFix > 5000) speed = -1;
             if (speed >= 0 && limit > 0 && speed > limit) tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 200);
-            if (rx != null && gatt != null) {
+            if (writing && up - writeStarted > 3000) writing = false;
+            if (rx != null && gatt != null && queue.isEmpty()) {
                 if (tick % 30 == 0) {        // đồng bộ giờ địa phương
                     long now = System.currentTimeMillis();
                     send("T:" + (now + TimeZone.getDefault().getOffset(now)) / 1000);
-                } else if (speed >= 0) {
-                    send(speed + "," + limit);
-                } else {
-                    send("L:" + limit);
+                }
+                send(speed >= 0 ? "S:" + speed + "," + limit : "L:" + limit);
+                String nav = NavListener.nav, icon = NavListener.icon;
+                if (!nav.equals(sentNav)) {
+                    send(nav);
+                    sentNav = nav;
+                    if (nav.equals("N:")) sentIcon = null;
+                }
+                if (!icon.isEmpty() && !icon.equals(sentIcon)) {
+                    send(icon);
+                    sentIcon = icon;
                 }
                 tick++;
             }
+            flush();
             handler.postDelayed(this, 1000);
         }
     };

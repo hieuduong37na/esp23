@@ -8,6 +8,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -22,7 +23,7 @@ public class MainActivity extends Activity {
 
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
-            status.setText(HudService.status);
+            status.setText(HudService.status + "\n" + (NavListener.source.isEmpty() ? "Chưa có chỉ đường" : "Chỉ đường: " + NavListener.source));
             speed.setText(HudService.speed < 0 ? "--" : String.valueOf(HudService.speed));
             limit.setText("Giới hạn: " + (HudService.limit > 0 ? HudService.limit + " km/h" : "tắt"));
             speed.setTextColor(HudService.limit > 0 && HudService.speed > HudService.limit ? 0xFFFF3030 : 0xFF30FF60);
@@ -67,6 +68,8 @@ public class MainActivity extends Activity {
             }));
         }
         root.addView(grid, new LinearLayout.LayoutParams(-2, -2));
+        root.addView(button("CẤP QUYỀN ĐỌC CHỈ ĐƯỜNG",
+                () -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))));
         root.addView(button("BẮT ĐẦU", this::start));
         root.addView(button("DỪNG", () -> stopService(new Intent(this, HudService.class))));
         setContentView(root);
