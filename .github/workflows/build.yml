@@ -33,7 +33,7 @@ jobs:
           arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@3.0.7
-          arduino-cli lib install "Adafruit ILI9341" "Adafruit GFX Library"
+          arduino-cli lib install "Adafruit ILI9341" "Adafruit ST7735 and ST7789 Library" "Adafruit GFX Library"
 
       - name: Compile Firmware (ESP32-C3 4MB)
         run: |
@@ -138,7 +138,7 @@ jobs:
               </div>
               <div class="note">
                 <strong>Hướng dẫn nhanh:</strong><br/>
-                1. Đóng các tab hoặc phần mềm đang chiếm cổng COM (esptool.js, Arduino IDE).<br/>
+                1. Đóng các tab hoặc phần mềm đang chiếm cổng COM.<br/>
                 2. Cắm mạch ESP32-C3 qua cáp USB Type-C có truyền dữ liệu.<br/>
                 3. Bấm nút nạp và chọn cổng <code>USB JTAG/serial debug unit</code>.<br/>
                 4. Nếu đứng ở bước kết nối, giữ nút <strong>BOOT</strong>, bấm nhả <strong>RST</strong> rồi thả <strong>BOOT</strong>.
