@@ -61,22 +61,29 @@ void configCB(Config config, uint32_t a, uint32_t b) {
   if (config == CF_NAV_ICON && a == 2) iconDirty = true;   // du 3 goi icon
 }
 
-// Lenh chu de thu: "65,50", "65", "L:50"
-void parseText(const uint8_t* data, int len) {
-  if (len < 1 || len > 12) return;
+// Lenh chu tu app HUD: "65,50", "65", "L:50", "T:<gio dia phuong, epoch>"
+bool parseText(const uint8_t* data, int len) {
+  if (len < 1 || len > 14 || !data[0] || !strchr("0123456789LST", data[0])) return false;
   for (int i = 0; i < len; i++)
-    if (!data[i] || !strchr("0123456789,L: \r\n", data[i])) return;  // goi Chronos -> bo qua
-  String s;
-  for (int i = 0; i < len; i++) s += (char)data[i];
-  s.trim();
-  if (s.startsWith("L:")) { limitKmh = constrain((int)s.substring(2).toInt(), 0, 199); return; }
-  if (!s.length() || !isDigit(s[0])) return;
-  int comma = s.indexOf(',');
-  if (comma >= 0) limitKmh = constrain((int)s.substring(comma + 1).toInt(), 0, 199);
-  setSpeed(s.toInt());
+    if (!data[i] || !strchr("0123456789,LST: \r\n", data[i])) return false;   // goi Chronos
+  String str;
+  for (int i = 0; i < len; i++) str += (char)data[i];
+  str.trim();
+  if (str.startsWith("T:")) { watch.setTime(strtoul(str.c_str() + 2, nullptr, 10)); return true; }
+  if (str.startsWith("L:")) { limitKmh = constrain((int)str.substring(2).toInt(), 0, 199); return true; }
+  if (str.startsWith("S:")) str = str.substring(2);
+  if (!str.length() || !isDigit(str[0])) return true;
+  int comma = str.indexOf(',');
+  if (comma >= 0) limitKmh = constrain((int)str.substring(comma + 1).toInt(), 0, 199);
+  setSpeed(str.toInt());
+  return true;
 }
 
-void rawCB(uint8_t* data, int len) { parseText(data, len); }
+void rawCB(uint8_t* data, int len) {
+  // Thu vien Chronos coi byte dau la so thu tu goi; chu so ASCII se ghi tran bo dem.
+  // Dat ve 0 sau khi doc de thu vien ghi vao vung hop le.
+  if (parseText(data, len)) data[0] = 0;
+}
 
 // Font mac dinh khong co tieng Viet -> bo dau
 String boDau(const String& in) {
