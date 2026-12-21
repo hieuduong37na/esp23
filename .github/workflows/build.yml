@@ -1,9 +1,21 @@
-name: Build ESP32-C3 Firmware
+name: Build & Deploy ESP32-C3 Web Flasher
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+env:
+  SKETCH_DIR: hud_esp32c3
 
 jobs:
   build:
@@ -23,15 +35,143 @@ jobs:
           arduino-cli core install esp32:esp32
           arduino-cli lib install "Adafruit ILI9341" "Adafruit GFX Library"
 
-      - name: Compile Firmware (Merged BIN)
+      - name: Compile Firmware (ESP32-C3 4MB)
         run: |
           arduino-cli compile \
             --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc,CPUFreq=160,FlashMode=dio,FlashFreq=80,FlashSize=4M,PartitionScheme=huge_app \
             --output-dir build \
-            hud_esp32c3
+            "${{ env.SKETCH_DIR }}"
+          ls -lh build/
 
-      - name: Upload Firmware Artifact
+      - name: Prepare Web Flasher (ESP Web Tools)
+        run: |
+          mkdir -p public
+          cp build/*.merged.bin public/firmware.bin
+
+          cat << 'EOF' > public/manifest.json
+          {
+            "name": "ESP32-C3 HUD Mini",
+            "version": "1.0.${{ github.run_number }}",
+            "new_install_prompt_erase": false,
+            "builds": [
+              {
+                "chipFamily": "ESP32-C3",
+                "parts": [
+                  { "path": "firmware.bin", "offset": 0 }
+                ]
+              }
+            ]
+          }
+          EOF
+
+          cat << 'EOF' > public/index.html
+          <!DOCTYPE html>
+          <html lang="vi">
+          <head>
+            <meta charset="UTF-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+            <title>Nạp Firmware ESP32-C3 HUD Mini</title>
+            <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+            <style>
+              body {
+                margin: 0;
+                min-height: 100vh;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                background: #0f172a;
+                color: #f8fafc;
+                font-family: system-ui, -apple-system, sans-serif;
+              }
+              .card {
+                background: #1e293b;
+                border: 1px solid #334155;
+                border-radius: 16px;
+                padding: 32px;
+                max-width: 440px;
+                width: 90%;
+                text-align: center;
+                box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+              }
+              h1 { margin: 0 0 8px; font-size: 22px; color: #38bdf8; }
+              .meta { font-size: 13px; color: #94a3b8; margin-bottom: 24px; }
+              .btn-wrap { margin: 24px 0; }
+              esp-web-install-button::part(button) {
+                background: #0284c7;
+                color: #ffffff;
+                border: none;
+                border-radius: 10px;
+                padding: 12px 28px;
+                font-size: 16px;
+                font-weight: 600;
+                cursor: pointer;
+              }
+              .note {
+                text-align: left;
+                font-size: 13px;
+                line-height: 1.5;
+                color: #cbd5e1;
+                background: #0f172a;
+                padding: 14px;
+                border-radius: 10px;
+                margin-top: 20px;
+              }
+              .dl-link {
+                display: inline-block;
+                margin-top: 16px;
+                color: #7dd3fc;
+                font-size: 13px;
+                text-decoration: none;
+              }
+              .dl-link:hover { text-decoration: underline; }
+            </style>
+          </head>
+          <body>
+            <div class="card">
+              <h1>ESP32-C3 HUD Mini</h1>
+              <div class="meta">Phiên bản: 1.0.${{ github.run_number }} &bull; ESP32-C3 (4MB Flash)</div>
+              <div class="btn-wrap">
+                <esp-web-install-button manifest="./manifest.json">
+                  <button slot="activate">Cắm USB &amp; Nạp Firmware</button>
+                  <span slot="unsupported">Trình duyệt chưa hỗ trợ Web Serial. Hãy mở bằng Chrome hoặc Edge trên máy tính.</span>
+                </esp-web-install-button>
+              </div>
+              <div class="note">
+                <strong>Hướng dẫn nhanh:</strong><br/>
+                1. Đóng các tab/phần mềm đang chiếm cổng COM (như esptool.js hoặc Arduino IDE).<br/>
+                2. Cắm mạch ESP32-C3 qua cáp USB Type-C có truyền dữ liệu.<br/>
+                3. Bấm nút nạp và chọn cổng <code>USB JTAG/serial debug unit</code>.<br/>
+                4. Nếu đứng ở bước kết nối, giữ nút <strong>BOOT</strong>, bấm nhả <strong>RST</strong> rồi thả <strong>BOOT</strong>.
+              </div>
+              <a class="dl-link" href="./firmware.bin" download="esp32c3-hud-v1.0.${{ github.run_number }}.bin">
+                Tải file .bin thủ công (nạp tại địa chỉ 0x0)
+              </a>
+            </div>
+          </body>
+          </html>
+          EOF
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: './public'
+
+      - name: Upload Backup BIN Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: esp32c3-hud-firmware
-          path: build/*.bin
+          name: esp32c3-hud-bin
+          path: public/firmware.bin
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
