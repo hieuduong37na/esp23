@@ -4,6 +4,15 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -13,13 +22,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: arduino/setup-arduino-cli@v2
 
-      - name: Install ESP32 core
+      - name: Install ESP32 core and libraries
         run: |
           arduino-cli core update-index --additional-urls "$ESP32_URL"
           arduino-cli core install esp32:esp32@3.0.7 --additional-urls "$ESP32_URL"
-
-      - name: Install libraries
-        run: |
           arduino-cli lib update-index
           arduino-cli lib install "Adafruit GFX Library" "Adafruit ST7735 and ST7789 Library" "ChronosESP32" "NimBLE-Arduino" "ESP32Time"
 
@@ -30,7 +36,49 @@ jobs:
             --output-dir build \
             hud_esp32c3
 
-      - uses: actions/upload-artifact@v4
+      - name: Make web flasher page
+        run: |
+          mkdir site
+          cp build/*.merged.bin site/firmware.bin
+          cat > site/manifest.json <<EOF
+          {
+            "name": "HUD ESP32-C3",
+            "version": "${{ github.run_number }}",
+            "new_install_prompt_erase": true,
+            "builds": [
+              { "chipFamily": "ESP32-C3", "parts": [ { "path": "firmware.bin", "offset": 0 } ] }
+            ]
+          }
+          EOF
+          cat > site/index.html <<EOF
+          <!doctype html>
+          <html lang="vi">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Nạp firmware HUD ESP32-C3</title>
+            <script type="module" src="https://unpkg.com/esp-web-tools@10.1.0/dist/web/install-button.js?module"></script>
+          </head>
+          <body style="font-family:sans-serif;text-align:center;padding:40px 16px">
+            <h1>HUD ESP32-C3</h1>
+            <p>Bản build #${{ github.run_number }}</p>
+            <p>Cắm mạch vào máy tính, mở bằng Chrome hoặc Edge rồi bấm nút.</p>
+            <esp-web-install-button manifest="manifest.json"></esp-web-install-button>
+            <p><a href="firmware.bin" download>Tải firmware.bin</a> (địa chỉ 0x0)</p>
+          </body>
+          </html>
+          EOF
+
+      - uses: actions/upload-pages-artifact@v3
         with:
-          name: hud-firmware
-          path: build/*.bin
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
