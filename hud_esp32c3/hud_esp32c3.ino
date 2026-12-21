@@ -1,7 +1,4 @@
 #include <SPI.h>
-#include <Adafruit_GFX.h>
-#include <Adafruit_ILI9341.h>
-#include <Adafruit_ST7789.h>
 
 struct PinProfile {
   const char* name;
@@ -12,96 +9,162 @@ struct PinProfile {
   int8_t rst;  // -1 nếu RST nối cứng vào chân Reset chung
 };
 
-// 16 sơ đồ chân SPI phổ biến nhất trên bo tích hợp ESP32-C3 liền màn hình
+// Các chân GPIO an toàn trên ESP32-C3 (tránh Flash 12-17, USB 18-19, BOOT 9)
+const int8_t safePins[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 20, 21};
+
+// 32 sơ đồ chân mới thường gặp trên bo tích hợp & ESP32-C3 SuperMini
 const PinProfile profiles[] = {
-  {"P1",  4, 6,  7,  3, 10},
-  {"P2",  4, 6,  7,  2, 10},
-  {"P3",  4, 6, 10,  2,  3},
-  {"P4",  4, 6,  5,  3,  2},
-  {"P5",  4, 6,  7,  5, 10},
-  {"P6",  6, 7, 10,  2,  3},
-  {"P7",  6, 7, 10,  8,  3},
-  {"P8",  6, 7,  5,  4,  3},
-  {"P9",  6, 7, 10,  2, -1},
-  {"P10", 2, 3,  7,  6, 10},
-  {"P11", 2, 3, 10,  6,  7},
-  {"P12", 2, 3,  6, 10,  7},
-  {"P13", 1, 0,  7,  2, 10},
-  {"P14", 5, 6,  7,  4,  3},
-  {"P15", 4, 6, -1,  2,  3},
-  {"P16", 6, 7, -1,  2,  3}
+  {"M1",   4,  6,  7,  2,  3},
+  {"M2",   4,  6,  7,  3,  2},
+  {"M3",   4,  6,  7, 10,  3},
+  {"M4",   4,  6,  7, 10,  2},
+  {"M5",   4,  6,  7,  8, 10},
+  {"M6",   4,  6,  7,  5,  3},
+  {"M7",   4,  6, 10,  3,  2},
+  {"M8",   4,  6, 10,  7,  3},
+  {"M9",   4,  6, 10,  8,  3},
+  {"M10",  4,  6,  5,  7, 10},
+  {"M11",  4,  6,  7, 20, 21},
+  {"M12",  4,  6, 10, 20, 21},
+  {"M13",  4,  6,  7,  1,  0},
+  {"M14",  4,  6,  7,  0,  1},
+  {"M15",  4,  6,  2,  3,  1},
+  {"M16",  6,  7, 10,  4,  5},
+  {"M17",  6,  7, 10,  3,  2},
+  {"M18",  6,  7,  5,  4,  8},
+  {"M19",  6,  7,  5,  4, 10},
+  {"M20",  6,  7,  4,  5, 10},
+  {"M21",  6,  7,  2,  3, 10},
+  {"M22",  6,  7, 20, 21, 10},
+  {"M23",  2,  3,  5,  4,  1},
+  {"M24",  2,  3,  4,  5,  6},
+  {"M25",  2,  3, 10,  4,  5},
+  {"M26",  1,  0,  4,  2,  3},
+  {"M27",  0,  1,  2,  3,  4},
+  {"M28",  5,  6,  7,  8, 10},
+  {"M29",  8, 10,  7,  6,  5},
+  {"M30",  3,  4,  5,  6,  7},
+  {"M31",  4,  6, -1,  3,  2},
+  {"M32",  2,  3, -1,  6, 10}
 };
 const int profileCount = sizeof(profiles) / sizeof(profiles[0]);
 
-void releasePins(const PinProfile& p) {
-  SPI.end();
-  int8_t pins[] = {p.sck, p.mosi, p.cs, p.dc, p.rst};
-  for (int i = 0; i < 5; i++) {
-    if (pins[i] >= 0) pinMode(pins[i], INPUT);
+void pullUpAllSafePins() {
+  for (size_t i = 0; i < sizeof(safePins); i++) {
+    pinMode(safePins[i], INPUT_PULLUP);
   }
 }
 
-void drawTestScreen(Adafruit_GFX* gfx, const char* profName, const char* drvName) {
-  gfx->fillScreen(0xF800);                 // Nền đỏ
-  gfx->fillRect(10, 10, 220, 100, 0x001F); // Khung xanh dương
-  gfx->setTextColor(0xFFFF);               // Chữ trắng
-  gfx->setTextSize(4);
-  gfx->setCursor(25, 22);
-  gfx->print(profName);
-  gfx->setTextSize(3);
-  gfx->setCursor(25, 68);
-  gfx->print(drvName);
+void writeCmd(int8_t dc, int8_t cs, uint8_t cmd) {
+  digitalWrite(dc, LOW);
+  if (cs >= 0) digitalWrite(cs, LOW);
+  SPI.transfer(cmd);
+  if (cs >= 0) digitalWrite(cs, HIGH);
 }
 
-void waitOrPause(const char* profName, const char* drvName) {
+void writeData(int8_t dc, int8_t cs, uint8_t data) {
+  digitalWrite(dc, HIGH);
+  if (cs >= 0) digitalWrite(cs, LOW);
+  SPI.transfer(data);
+  if (cs >= 0) digitalWrite(cs, HIGH);
+}
+
+void waitOrPause(const PinProfile& p) {
   unsigned long start = millis();
-  while (millis() - start < 1500) {
+  while (millis() - start < 1000) {
     if (digitalRead(9) == LOW) {
-      Serial.printf(">>> TAM DUNG TAI: %s - %s (Tha nut BOOT de quet tiep)\n", profName, drvName);
+      Serial.printf(">>> DUNG TAI [%s]: SCK=%d MOSI=%d CS=%d DC=%d RST=%d\n",
+                    p.name, p.sck, p.mosi, p.cs, p.dc, p.rst);
       while (digitalRead(9) == LOW) delay(50);
     }
     delay(20);
   }
 }
 
-void testST7789(const PinProfile& p) {
-  Serial.printf("[%s - ST7789] SCK=%d MOSI=%d CS=%d DC=%d RST=%d\n",
+void testUniversalMIPI(const PinProfile& p) {
+  Serial.printf("[%s] SCK=%d MOSI=%d CS=%d DC=%d RST=%d\n",
                 p.name, p.sck, p.mosi, p.cs, p.dc, p.rst);
-  SPI.begin(p.sck, -1, p.mosi, p.cs);
-  Adafruit_ST7789* tft = new Adafruit_ST7789(&SPI, p.cs, p.dc, p.rst);
-  if (p.cs < 0) tft->init(240, 320, SPI_MODE3);
-  else tft->init(240, 320);
-  tft->setSPISpeed(20000000);
-  drawTestScreen(tft, p.name, "ST7789");
-  delete tft;
-  waitOrPause(p.name, "ST7789");
-  releasePins(p);
-}
 
-void testILI9341(const PinProfile& p) {
-  Serial.printf("[%s - ILI9341] SCK=%d MOSI=%d CS=%d DC=%d RST=%d\n",
-                p.name, p.sck, p.mosi, p.cs, p.dc, p.rst);
+  // Kéo lên mức cao an toàn cho toàn bộ chân chưa dùng để tránh treo RST
+  pullUpAllSafePins();
+
+  if (p.rst >= 0) {
+    pinMode(p.rst, OUTPUT);
+    digitalWrite(p.rst, HIGH);
+    delay(5);
+    digitalWrite(p.rst, LOW);
+    delay(20);
+    digitalWrite(p.rst, HIGH);
+    delay(120);
+  }
+
+  pinMode(p.dc, OUTPUT);
+  if (p.cs >= 0) {
+    pinMode(p.cs, OUTPUT);
+    digitalWrite(p.cs, HIGH);
+  }
+
   SPI.begin(p.sck, -1, p.mosi, p.cs);
-  Adafruit_ILI9341* tft = new Adafruit_ILI9341(&SPI, p.dc, p.cs, p.rst);
-  tft->begin(20000000);
-  drawTestScreen(tft, p.name, "ILI9341");
-  delete tft;
-  waitOrPause(p.name, "ILI9341");
-  releasePins(p);
+  uint8_t spiMode = (p.cs < 0) ? SPI_MODE3 : SPI_MODE0;
+  SPI.beginTransaction(SPISettings(10000000, MSBFIRST, spiMode));
+
+  // Chuỗi lệnh chuẩn MIPI-DCS chung cho ILI9341 / ST7789 / ST7796 / ST7735 / GC9A01
+  writeCmd(p.dc, p.cs, 0x01); // Software Reset
+  delay(120);
+  writeCmd(p.dc, p.cs, 0x11); // Sleep Out
+  delay(120);
+  writeCmd(p.dc, p.cs, 0x3A); // Pixel Format: 16-bit RGB565
+  writeData(p.dc, p.cs, 0x55);
+  writeCmd(p.dc, p.cs, 0x36); // Memory Access Control
+  writeData(p.dc, p.cs, 0x00);
+  writeCmd(p.dc, p.cs, 0x29); // Display ON
+  delay(20);
+
+  // Thiết lập vùng vẽ 240x320
+  writeCmd(p.dc, p.cs, 0x2A);
+  writeData(p.dc, p.cs, 0x00); writeData(p.dc, p.cs, 0x00);
+  writeData(p.dc, p.cs, 0x00); writeData(p.dc, p.cs, 0xEF);
+  writeCmd(p.dc, p.cs, 0x2B);
+  writeData(p.dc, p.cs, 0x00); writeData(p.dc, p.cs, 0x00);
+  writeData(p.dc, p.cs, 0x01); writeData(p.dc, p.cs, 0x3F);
+
+  // Tô nửa trên ĐỎ tươi (0xF800), nửa dưới XANH LÁ (0x07E0)
+  writeCmd(p.dc, p.cs, 0x2C);
+  digitalWrite(p.dc, HIGH);
+  if (p.cs >= 0) digitalWrite(p.cs, LOW);
+  for (uint32_t i = 0; i < 240UL * 160UL; i++) {
+    SPI.transfer(0xF8); SPI.transfer(0x00);
+  }
+  yield();
+  for (uint32_t i = 0; i < 240UL * 160UL; i++) {
+    SPI.transfer(0x07); SPI.transfer(0xE0);
+  }
+  if (p.cs >= 0) digitalWrite(p.cs, HIGH);
+
+  // Nháy đảo màu 1 nhịp để dễ nhận biết trên mọi tấm nền
+  delay(350);
+  writeCmd(p.dc, p.cs, 0x21); // Display Inversion ON
+  delay(350);
+  writeCmd(p.dc, p.cs, 0x20); // Display Inversion OFF
+
+  SPI.endTransaction();
+  SPI.end();
+
+  waitOrPause(p);
+  pullUpAllSafePins();
 }
 
 void setup() {
   Serial.begin(115200);
-  pinMode(9, INPUT_PULLUP);
+  pinMode(9, INPUT_PULLUP); // Nút BOOT để giữ lại khi thấy lên màu
   delay(2000);
-  Serial.println("=== BAT DAU QUET 16 SO DO CHAN SPI ===");
+  Serial.println("=== BAT DAU QUET 32 BO CHAN MIPI-DCS ===");
 }
 
 void loop() {
   for (int i = 0; i < profileCount; i++) {
-    testST7789(profiles[i]);
-    testILI9341(profiles[i]);
+    testUniversalMIPI(profiles[i]);
   }
-  Serial.println("--- Het 1 vong, quet lai sau 2 giay ---");
+  Serial.println("--- Het 1 vong M1-M32, lap lai sau 2 giay ---");
   delay(2000);
 }
