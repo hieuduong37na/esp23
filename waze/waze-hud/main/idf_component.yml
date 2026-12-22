@@ -1,0 +1,7 @@
+dependencies:
+  idf: ">=5.3"
+  espressif/esp_lcd_ili9341: "^2.0.2"
+  espressif/cjson:
+    version: "*"
+    rules:
+      - if: "idf_version >=6.0"
