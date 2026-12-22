@@ -264,10 +264,12 @@ void uiTask(void *) {
     ESP_LOGI(kTag, "Initial UI frame rendered in %lld ms",
              static_cast<long long>((esp_timer_get_time() - renderStartedUs) / 1000));
     for (;;) {
-        // Khi ranh van tham do du lieu may tinh moi 300 ms (du lieu den qua USB, khong qua HudStateStore)
-        const TickType_t timeout = renderer.animationActive() ? pdMS_TO_TICKS(35) : pdMS_TO_TICKS(300);
-        (void)HudStateStore::instance().receive(state, timeout);
-        renderer.render(state, DeviceConfig::instance().snapshot(), SystemStatus::instance().snapshot());
+        // Che do giam sat can tham do 300 ms (du lieu den qua USB/WiFi); tat thi giu nhu firmware goc
+        const TickType_t idle = personal::kEnableMonitor ? pdMS_TO_TICKS(300) : portMAX_DELAY;
+        const TickType_t timeout = renderer.animationActive() ? pdMS_TO_TICKS(35) : idle;
+        const bool received = HudStateStore::instance().receive(state, timeout);
+        if (received || renderer.animationActive() || personal::kEnableMonitor)
+            renderer.render(state, DeviceConfig::instance().snapshot(), SystemStatus::instance().snapshot());
     }
 }
 
@@ -402,7 +404,7 @@ extern "C" void app_main() {
 #if CONFIG_WAZE_HUD_BOARD_C3_ST7789
     ESP_ERROR_CHECK(startBuzzer());
 #endif
-    (void)MonitorLink::instance().init();
+    if (personal::kEnableMonitor) (void)MonitorLink::instance().init();
     ESP_ERROR_CHECK(TouchSensor::instance().init());
 #if CONFIG_WAZE_HUD_DISPLAY_CYD_28 && !CONFIG_WAZE_HUD_BOARD_C3_ST7789
     ESP_ERROR_CHECK(startOverspeedLed());
