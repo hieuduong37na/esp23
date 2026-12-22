@@ -4,6 +4,7 @@
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -50,19 +51,24 @@ esp_err_t MonitorLink::init() {
     else
         xTaskCreate(usbTask, "monitor_usb", 4096, this, 2, nullptr);
 
-    // WiFi nha (che do STA); se chi bat khi khong co HUD tu dien thoai
+    // WiFi chi duoc khoi tao khi da co mat khau WiFi (xem wifiTask), de khong anh huong BLE
+    return xTaskCreate(wifiTask, "monitor_wifi", 4096, this, 2, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+bool MonitorLink::initWifi() {
     esp_netif_create_default_wifi_sta();
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    esp_err_t err = esp_wifi_init(&cfg);
+    const esp_err_t err = esp_wifi_init(&cfg);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         ESP_LOGW(kTag, "esp_wifi_init failed: %s", esp_err_to_name(err));
-        return err;
+        return false;
     }
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifiEvent, this);
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifiEvent, this);
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
     esp_wifi_set_mode(WIFI_MODE_STA);
-    return xTaskCreate(wifiTask, "monitor_wifi", 4096, this, 2, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+    ESP_LOGI(kTag, "WiFi san sang, free heap=%u", static_cast<unsigned>(esp_get_free_heap_size()));
+    return true;
 }
 
 void MonitorLink::usbTask(void *arg) {
@@ -210,6 +216,7 @@ void MonitorLink::wifiEvent(void *arg, int32_t base, int32_t id, void *data) {
 void MonitorLink::wifiTask(void *arg) {
     auto *self = static_cast<MonitorLink *>(arg);
     bool running = false;
+    bool ready = false;
     int sock = -1;
     int64_t nextTry = 0;
     char buffer[300];
@@ -223,6 +230,17 @@ void MonitorLink::wifiTask(void *arg) {
         }
         self->restartWifi_ = false;
 
+        if (want && !ready) {
+            if (nowMs() < 10000) {            // cho BLE khoi dong xong
+                vTaskDelay(pdMS_TO_TICKS(500));
+                continue;
+            }
+            ready = self->initWifi();
+            if (!ready) {
+                vTaskDelay(pdMS_TO_TICKS(30000));
+                continue;
+            }
+        }
         if (want && !running) {
             wifi_config_t wc{};
             std::snprintf(reinterpret_cast<char *>(wc.sta.ssid), sizeof(wc.sta.ssid), "%s", self->ssid_);

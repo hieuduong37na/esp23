@@ -49,6 +49,7 @@ private:
     void parseLine(char *line, bool fromUsb);
     void setCredentials(const char *ssid, const char *pass);
     void loadCredentials();
+    bool initWifi();
     bool hudLive() const;
 
     LineBuf usb_, udp_;
