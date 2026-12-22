@@ -1,7 +1,8 @@
-name: Build HUD ESP32-C3
+name: Build WazeHUD ESP32-C3
 
 on:
   push:
+    paths: ["waze/**", ".github/workflows/build.yml"]
   workflow_dispatch:
 
 permissions:
@@ -16,38 +17,29 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      ESP32_URL: https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json
     steps:
       - uses: actions/checkout@v4
-      - uses: arduino/setup-arduino-cli@v2
 
-      - name: Install ESP32 core and libraries
-        run: |
-          arduino-cli core update-index --additional-urls "$ESP32_URL"
-          arduino-cli core install esp32:esp32@3.0.7 --additional-urls "$ESP32_URL"
-          arduino-cli lib update-index
-          arduino-cli lib install "Adafruit GFX Library" "Adafruit ST7735 and ST7789 Library" "ChronosESP32" "NimBLE-Arduino" "ESP32Time"
-
-      - name: Compile Firmware (ESP32-C3 4MB)
-        run: |
-          arduino-cli compile \
-            --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc,FlashMode=dio,PartitionScheme=huge_app \
-            --output-dir build \
-            hud_esp32c3
+      - name: Build with ESP-IDF
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v6.0.2
+          target: esp32c3
+          path: waze/waze-hud
+          command: >-
+            idf.py -B build-c3 -D SDKCONFIG=sdkconfig.c3 -D SDKCONFIG_DEFAULTS=sdkconfig.c3.defaults set-target esp32c3 build &&
+            cd build-c3 && python -m esptool --chip esp32c3 merge-bin -o firmware.bin @flash_args
 
       - name: Make web flasher page
         run: |
           mkdir site
-          cp build/*.merged.bin site/firmware.bin
+          cp waze/waze-hud/build-c3/firmware.bin site/
           cat > site/manifest.json <<EOF
           {
-            "name": "HUD ESP32-C3",
+            "name": "WazeHUD ESP32-C3",
             "version": "${{ github.run_number }}",
             "new_install_prompt_erase": true,
-            "builds": [
-              { "chipFamily": "ESP32-C3", "parts": [ { "path": "firmware.bin", "offset": 0 } ] }
-            ]
+            "builds": [ { "chipFamily": "ESP32-C3", "parts": [ { "path": "firmware.bin", "offset": 0 } ] } ]
           }
           EOF
           cat > site/index.html <<EOF
@@ -56,15 +48,15 @@ jobs:
           <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Nạp firmware HUD ESP32-C3</title>
+            <title>Nạp WazeHUD ESP32-C3</title>
             <script type="module" src="https://unpkg.com/esp-web-tools@10.1.0/dist/web/install-button.js?module"></script>
           </head>
           <body style="font-family:sans-serif;text-align:center;padding:40px 16px">
-            <h1>HUD ESP32-C3</h1>
+            <h1>WazeHUD ESP32-C3</h1>
             <p>Bản build #${{ github.run_number }}</p>
-            <p>Cắm mạch vào máy tính, mở bằng Chrome hoặc Edge rồi bấm nút.</p>
             <esp-web-install-button manifest="manifest.json"></esp-web-install-button>
             <p><a href="firmware.bin" download>Tải firmware.bin</a> (địa chỉ 0x0)</p>
+            <p>Mã nguồn theo giấy phép GPLv3, nằm trong kho GitHub này.</p>
           </body>
           </html>
           EOF
