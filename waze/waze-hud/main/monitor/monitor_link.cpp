@@ -12,6 +12,7 @@
 #include "lwip/sockets.h"
 #include "nvs.h"
 #include "state/hud_state_store.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -200,7 +201,7 @@ void MonitorLink::suspendWifi() {
     esp_wifi_disconnect();
 }
 
-void MonitorLink::wifiEvent(void *arg, int32_t base, int32_t id, void *data) {
+void MonitorLink::wifiEvent(void *arg, const char *base, int32_t id, void *data) {
     auto *self = static_cast<MonitorLink *>(arg);
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         self->gotIp_ = false;
@@ -243,8 +244,8 @@ void MonitorLink::wifiTask(void *arg) {
         }
         if (want && !running) {
             wifi_config_t wc{};
-            std::snprintf(reinterpret_cast<char *>(wc.sta.ssid), sizeof(wc.sta.ssid), "%s", self->ssid_);
-            std::snprintf(reinterpret_cast<char *>(wc.sta.password), sizeof(wc.sta.password), "%s", self->pass_);
+            std::memcpy(wc.sta.ssid, self->ssid_, std::min<size_t>(std::strlen(self->ssid_), sizeof(wc.sta.ssid)));
+            std::memcpy(wc.sta.password, self->pass_, std::min<size_t>(std::strlen(self->pass_), sizeof(wc.sta.password)));
             wc.sta.threshold.authmode = self->pass_[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
             esp_wifi_set_mode(WIFI_MODE_STA);
             esp_wifi_set_config(WIFI_IF_STA, &wc);

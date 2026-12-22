@@ -44,7 +44,7 @@ private:
     MonitorLink() = default;
     static void usbTask(void *arg);
     static void wifiTask(void *arg);
-    static void wifiEvent(void *arg, int32_t base, int32_t id, void *data);
+    static void wifiEvent(void *arg, const char *base, int32_t id, void *data);
     void feed(LineBuf &buf, char byte, bool fromUsb);
     void parseLine(char *line, bool fromUsb);
     void setCredentials(const char *ssid, const char *pass);
