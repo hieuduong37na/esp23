@@ -13,6 +13,7 @@
 #include "nimble/nimble_port_freertos.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+#include "store/config/ble_store_config.h"
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -106,6 +107,16 @@ int gapEvent(ble_gap_event *event, void *) {
         case BLE_GAP_EVENT_MTU:
             ESP_LOGI(kTag, "ATT MTU updated to %u", event->mtu.value);
             break;
+        case BLE_GAP_EVENT_ENC_CHANGE:
+            ESP_LOGW(kTag, "Encryption change, status=%d", event->enc_change.status);
+            break;
+        case BLE_GAP_EVENT_REPEAT_PAIRING: {
+            // Dien thoai con khoa cu (vi du sau khi nap lai mach): xoa khoa cu va ghep lai
+            ble_gap_conn_desc desc;
+            if (ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc) == 0)
+                ble_store_util_delete_peer(&desc.peer_id_addr);
+            return BLE_GAP_REPEAT_PAIRING_RETRY;
+        }
         default: break;
     }
     return 0;
@@ -163,6 +174,15 @@ esp_err_t BleTransport::init() {
     ESP_RETURN_ON_FALSE(result == 0, ESP_FAIL, kTag, "GATT service setup failed: %d", result);
     ble_hs_cfg.sync_cb = onSync;
     ble_hs_cfg.reset_cb = onReset;
+    // Ghep doi "Just Works" va luu khoa (bond) de Waze Mod chon duoc thiet bi da ghep
+    ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_mitm = 0;
+    ble_hs_cfg.sm_sc = 1;
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+    ble_store_config_init();
     nimble_port_freertos_init(hostTask);
     ESP_LOGI(kTag, "NimBLE host started");
     return ESP_OK;
