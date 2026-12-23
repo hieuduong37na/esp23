@@ -1,5 +1,7 @@
 #include "monitor/monitor_link.h"
 
+#include "bluetooth/ble_transport.h"
+
 #include "driver/usb_serial_jtag.h"
 #include "esp_event.h"
 #include "esp_log.h"
@@ -23,7 +25,7 @@ constexpr char kTag[] = "MONITOR";
 constexpr int64_t kFreshMs = 5000;
 constexpr int64_t kPageMs = 6000;
 constexpr int kUdpPort = 4210;
-constexpr int64_t kRetryMs = 15000;
+constexpr int64_t kRetryMs = 60000;   // quet WiFi thua hon de nhuong song cho BLE
 portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 
 int64_t nowMs() { return esp_timer_get_time() / 1000; }
@@ -223,8 +225,9 @@ void MonitorLink::wifiTask(void *arg) {
     char buffer[300];
 
     for (;;) {
-        // Khi dien thoai dang gui HUD, tat WiFi de khong lam nhieu BLE
-        const bool want = self->ssid_[0] && !self->suspended_ && !self->hudLive();
+        // Dien thoai da noi BLE (ke ca luc dang bat tay) thi tat WiFi
+        const bool want = self->ssid_[0] && !self->suspended_ && !self->hudLive() &&
+                          !BleTransport::instance().connected();
         if (self->restartWifi_ && running) {
             esp_wifi_stop();
             running = false;
