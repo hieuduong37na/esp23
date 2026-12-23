@@ -37,6 +37,11 @@ public:
     void suspendWifi();                    // goi truoc khi bat WiFi OTA
 
 private:
+    friend struct WebHandlers;             // trang cai dat (monitor_link.cpp)
+    void startWeb();
+    void stopWeb();
+    void *server_{nullptr};
+    volatile int mode_{0}, source_{0};
     struct LineBuf {
         char data[200]{};
         int length{0};

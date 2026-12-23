@@ -1,6 +1,10 @@
 #include "monitor/monitor_link.h"
 
 #include "driver/usb_serial_jtag.h"
+#include "esp_http_server.h"
+#include "monitor/web_page.h"
+#include "monitor/web_util.h"
+#include "personal.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -23,11 +27,158 @@ constexpr char kTag[] = "MONITOR";
 constexpr int64_t kFreshMs = 5000;
 constexpr int64_t kPageMs = 6000;
 constexpr int kUdpPort = 4210;
-constexpr int64_t kRetryMs = 15000;
+constexpr int64_t kRetryMs = 30000;
 portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 
 int64_t nowMs() { return esp_timer_get_time() / 1000; }
 }  // namespace
+}  // namespace waze_hud
+
+namespace waze_hud {
+
+// ---------------- Trang cai dat ----------------
+struct WebHandlers {
+    static MonitorLink &link() { return MonitorLink::instance(); }
+
+    static esp_err_t sendText(httpd_req_t *req, const char *type, const char *text) {
+        httpd_resp_set_type(req, type);
+        return httpd_resp_send(req, text, HTTPD_RESP_USE_STRLEN);
+    }
+
+    static bool readBody(httpd_req_t *req, char *body, size_t size) {
+        if (req->content_len >= size) return false;
+        size_t got = 0;
+        while (got < req->content_len) {
+            const int n = httpd_req_recv(req, body + got, req->content_len - got);
+            if (n <= 0) return false;
+            got += static_cast<size_t>(n);
+        }
+        body[got] = 0;
+        return true;
+    }
+
+    static esp_err_t page(httpd_req_t *req) { return sendText(req, "text/html; charset=utf-8", web::kPage); }
+
+    static esp_err_t status(httpd_req_t *req) {
+        MonitorLink &self = link();
+        char ssid[128];
+        web::jsonAppend(ssid, sizeof(ssid), 0, self.ssid_);
+        int64_t last[kMonitorSlots];
+        portENTER_CRITICAL(&lock);
+        for (int i = 0; i < kMonitorSlots; ++i) last[i] = self.lastMs_[i];
+        portEXIT_CRITICAL(&lock);
+        const auto fresh = [&](int i) { return (last[i] > 0 && nowMs() - last[i] < kFreshMs) ? 1 : 0; };
+        char json[384];
+        std::snprintf(json, sizeof(json),
+                      "{\"sta\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"ap\":true,\"f\":[%d,%d,%d],"
+                      "\"heap\":%u,\"mode\":%d,\"src\":%d}",
+                      self.gotIp_ ? "true" : "false", ssid, self.gotIp_ ? self.ip_ : "", fresh(0), fresh(1), fresh(2),
+                      static_cast<unsigned>(esp_get_free_heap_size()), self.mode_, self.source_);
+        return sendText(req, "application/json", json);
+    }
+
+    static esp_err_t scan(httpd_req_t *req) {
+        MonitorLink &self = link();
+        if (!self.gotIp_) esp_wifi_disconnect();   // dang thu noi thi khong quet duoc
+        if (esp_wifi_scan_start(nullptr, true) != ESP_OK) return httpd_resp_send_500(req);
+        constexpr uint16_t kMax = 12;
+        constexpr size_t kCap = 1800;
+        uint16_t count = kMax;
+        auto *records = static_cast<wifi_ap_record_t *>(std::calloc(kMax, sizeof(wifi_ap_record_t)));
+        auto *json = static_cast<char *>(std::malloc(kCap));
+        esp_err_t result = ESP_FAIL;
+        if (records && json && esp_wifi_scan_get_ap_records(&count, records) == ESP_OK) {
+            size_t pos = static_cast<size_t>(std::snprintf(json, kCap, "["));
+            bool first = true;
+            for (int i = 0; i < count && pos + 250 < kCap; ++i) {
+                pos += std::snprintf(json + pos, kCap - pos, "%s{\"s\":\"", first ? "" : ",");
+                pos = web::jsonAppend(json, kCap - 24, pos, reinterpret_cast<const char *>(records[i].ssid));
+                pos += std::snprintf(json + pos, kCap - pos, "\",\"r\":%d}", records[i].rssi);
+                first = false;
+            }
+            std::snprintf(json + pos, kCap - pos, "]");
+            result = sendText(req, "application/json", json);
+        } else {
+            result = httpd_resp_send_500(req);
+        }
+        std::free(records);
+        std::free(json);
+        return result;
+    }
+
+    static esp_err_t wifi(httpd_req_t *req) {
+        char body[400];
+        char ssid[33]{};
+        char pass[65]{};
+        if (!readBody(req, body, sizeof(body)) || !web::getParam(body, "ssid", ssid, sizeof(ssid)))
+            return httpd_resp_send_500(req);
+        (void)web::getParam(body, "pass", pass, sizeof(pass));
+        const esp_err_t result = sendText(req, "text/plain", "OK");
+        vTaskDelay(pdMS_TO_TICKS(300));
+        link().setCredentials(ssid, pass);
+        return result;
+    }
+
+    static esp_err_t mode(httpd_req_t *req) {
+        char body[64];
+        char value[8];
+        if (!readBody(req, body, sizeof(body))) return httpd_resp_send_500(req);
+        MonitorLink &self = link();
+        if (web::getParam(body, "mode", value, sizeof(value))) self.mode_ = std::clamp(std::atoi(value), 0, 2);
+        if (web::getParam(body, "source", value, sizeof(value))) self.source_ = std::clamp(std::atoi(value), 0, 3);
+        nvs_handle_t nvs;
+        if (nvs_open("hudnet", NVS_READWRITE, &nvs) == ESP_OK) {
+            nvs_set_u8(nvs, "mode", static_cast<uint8_t>(self.mode_));
+            nvs_set_u8(nvs, "src", static_cast<uint8_t>(self.source_));
+            nvs_commit(nvs);
+            nvs_close(nvs);
+        }
+        return sendText(req, "text/plain", "OK");
+    }
+
+    static esp_err_t forget(httpd_req_t *req) {
+        MonitorLink &self = link();
+        const esp_err_t result = sendText(req, "text/plain", "OK");
+        vTaskDelay(pdMS_TO_TICKS(300));
+        nvs_handle_t nvs;
+        if (nvs_open("hudnet", NVS_READWRITE, &nvs) == ESP_OK) {
+            nvs_erase_key(nvs, "ssid");
+            nvs_erase_key(nvs, "pass");
+            nvs_commit(nvs);
+            nvs_close(nvs);
+        }
+        self.ssid_[0] = 0;
+        self.pass_[0] = 0;
+        self.restartWifi_ = true;
+        return result;
+    }
+};
+
+void MonitorLink::startWeb() {
+    if (server_) return;
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.stack_size = 4608;
+    config.max_open_sockets = 3;
+    config.lru_purge_enable = true;
+    httpd_handle_t server = nullptr;
+    if (httpd_start(&server, &config) != ESP_OK) return;
+    const httpd_uri_t routes[] = {
+        {.uri = "/", .method = HTTP_GET, .handler = &WebHandlers::page, .user_ctx = nullptr},
+        {.uri = "/api/status", .method = HTTP_GET, .handler = &WebHandlers::status, .user_ctx = nullptr},
+        {.uri = "/api/scan", .method = HTTP_GET, .handler = &WebHandlers::scan, .user_ctx = nullptr},
+        {.uri = "/api/wifi", .method = HTTP_POST, .handler = &WebHandlers::wifi, .user_ctx = nullptr},
+        {.uri = "/api/mode", .method = HTTP_POST, .handler = &WebHandlers::mode, .user_ctx = nullptr},
+        {.uri = "/api/forget", .method = HTTP_POST, .handler = &WebHandlers::forget, .user_ctx = nullptr},
+    };
+    for (const auto &route : routes) httpd_register_uri_handler(server, &route);
+    server_ = server;
+}
+
+void MonitorLink::stopWeb() {
+    if (!server_) return;
+    httpd_stop(static_cast<httpd_handle_t>(server_));
+    server_ = nullptr;
+}
 
 MonitorLink &MonitorLink::instance() {
     static MonitorLink link;
@@ -59,6 +210,7 @@ esp_err_t MonitorLink::init() {
 
 bool MonitorLink::initWifi() {
     esp_netif_create_default_wifi_sta();
+    if (!esp_netif_get_handle_from_ifkey("WIFI_AP_DEF")) esp_netif_create_default_wifi_ap();
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     const esp_err_t err = esp_wifi_init(&cfg);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
@@ -160,7 +312,7 @@ MonitorSnapshot MonitorLink::snapshot() {
     int fresh[kMonitorSlots];
     int count = 0;
     for (int i = 0; i < kMonitorSlots; ++i)
-        if (last[i] > 0 && now - last[i] < kFreshMs) fresh[count++] = i;
+        if (mode_ != 1 && (source_ == 0 || source_ == i + 1) && last[i] > 0 && now - last[i] < kFreshMs) fresh[count++] = i;
     snap.fresh = count > 0;
     if (count > 0) snap.slot = fresh[(now / kPageMs) % count];
     return snap;
@@ -174,6 +326,9 @@ void MonitorLink::loadCredentials() {
     if (nvs_get_str(nvs, "ssid", ssid_, &size) != ESP_OK) ssid_[0] = 0;
     size = sizeof(pass_);
     if (nvs_get_str(nvs, "pass", pass_, &size) != ESP_OK) pass_[0] = 0;
+    uint8_t value = 0;
+    if (nvs_get_u8(nvs, "mode", &value) == ESP_OK) mode_ = value;
+    if (nvs_get_u8(nvs, "src", &value) == ESP_OK) source_ = value;
     nvs_close(nvs);
 }
 
@@ -199,6 +354,7 @@ void MonitorLink::wifiIp(char *out, size_t size) {
 
 void MonitorLink::suspendWifi() {
     suspended_ = true;
+    stopWeb();   // nhuong cong 80 cho OTA
     esp_wifi_disconnect();
 }
 
@@ -225,7 +381,7 @@ void MonitorLink::wifiTask(void *arg) {
 
     for (;;) {
         // Khi dien thoai dang gui HUD, tat WiFi de khong lam nhieu BLE
-        const bool want = self->ssid_[0] && !self->suspended_ && !self->hudLive();
+        const bool want = !self->suspended_ && !self->hudLive();
         if (self->restartWifi_ && running) {
             esp_wifi_stop();
             running = false;
@@ -248,22 +404,33 @@ void MonitorLink::wifiTask(void *arg) {
             std::memcpy(wc.sta.ssid, self->ssid_, std::min<size_t>(std::strlen(self->ssid_), sizeof(wc.sta.ssid)));
             std::memcpy(wc.sta.password, self->pass_, std::min<size_t>(std::strlen(self->pass_), sizeof(wc.sta.password)));
             wc.sta.threshold.authmode = self->pass_[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
-            esp_wifi_set_mode(WIFI_MODE_STA);
+            wifi_config_t ap{};
+            const size_t nameLen = std::min<size_t>(std::strlen(personal::kWifiName), sizeof(ap.ap.ssid));
+            const size_t keyLen = std::min<size_t>(std::strlen(personal::kWifiPass), sizeof(ap.ap.password) - 1);
+            std::memcpy(ap.ap.ssid, personal::kWifiName, nameLen);
+            std::memcpy(ap.ap.password, personal::kWifiPass, keyLen);
+            ap.ap.ssid_len = static_cast<uint8_t>(nameLen);
+            ap.ap.max_connection = 2;
+            ap.ap.authmode = keyLen >= 8 ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+            esp_wifi_set_mode(WIFI_MODE_APSTA);
+            esp_wifi_set_config(WIFI_IF_AP, &ap);
             esp_wifi_set_config(WIFI_IF_STA, &wc);
             if (esp_wifi_start() == ESP_OK) {
+                self->startWeb();
                 running = true;
                 self->connecting_ = false;
                 nextTry = 0;
             }
         } else if (!want && running && !self->suspended_) {
             if (sock >= 0) { close(sock); sock = -1; }
+            self->stopWeb();
             esp_wifi_stop();
             running = false;
             self->gotIp_ = false;
             self->connecting_ = false;
         }
 
-        if (running && !self->gotIp_ && !self->connecting_ && nowMs() >= nextTry) {
+        if (running && self->ssid_[0] && !self->gotIp_ && !self->connecting_ && nowMs() >= nextTry) {
             self->connecting_ = true;
             nextTry = nowMs() + kRetryMs;
             if (esp_wifi_connect() != ESP_OK) self->connecting_ = false;

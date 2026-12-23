@@ -297,6 +297,7 @@ void WifiOtaManager::tickSecond() {
 }
 
 void WifiOtaManager::startAp() {
+    if (!apNetif_) apNetif_ = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
     if (!apNetif_) {
         apNetif_ = esp_netif_create_default_wifi_ap();
     }
