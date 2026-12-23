@@ -218,7 +218,7 @@ bool MonitorLink::initWifi() {
         return false;
     }
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifiEvent, this);
-    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifiEvent, this);
+    esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, &wifiEvent, this);
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
     esp_wifi_set_mode(WIFI_MODE_STA);
     ESP_LOGI(kTag, "WiFi san sang, free heap=%u", static_cast<unsigned>(esp_get_free_heap_size()));
@@ -359,6 +359,15 @@ void MonitorLink::suspendWifi() {
 }
 
 void MonitorLink::wifiEvent(void *arg, const char *base, int32_t id, void *data) {
+    // Nhat ky ket noi vao WiFi cua HUD
+    if (std::strcmp(base, WIFI_EVENT) == 0 && id == WIFI_EVENT_AP_STACONNECTED) {
+        ESP_LOGW(kTag, "WIFI-AP: dien thoai da vao");
+    } else if (std::strcmp(base, WIFI_EVENT) == 0 && id == WIFI_EVENT_AP_STADISCONNECTED) {
+        const auto *info = static_cast<const wifi_event_ap_stadisconnected_t *>(data);
+        ESP_LOGW(kTag, "WIFI-AP: dien thoai roi ra, reason=%d", static_cast<int>(info->reason));
+    } else if (std::strcmp(base, IP_EVENT) == 0 && id == IP_EVENT_AP_STAIPASSIGNED) {
+        ESP_LOGW(kTag, "WIFI-AP: da cap IP cho dien thoai");
+    }
     auto *self = static_cast<MonitorLink *>(arg);
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         self->gotIp_ = false;
@@ -435,7 +444,13 @@ void MonitorLink::wifiTask(void *arg) {
             self->connecting_ = false;
         }
 
-        if (running && self->ssid_[0] && !self->gotIp_ && !self->connecting_ && nowMs() >= nextTry) {
+        wifi_sta_list_t clients{};
+        const bool apBusy = running && esp_wifi_ap_get_sta_list(&clients) == ESP_OK && clients.num > 0;
+        if (apBusy && !self->gotIp_ && self->connecting_) {   // dung do WiFi nha de AP on dinh
+            esp_wifi_disconnect();
+            self->connecting_ = false;
+        }
+        if (running && !apBusy && self->ssid_[0] && !self->gotIp_ && !self->connecting_ && nowMs() >= nextTry) {
             self->connecting_ = true;
             nextTry = nowMs() + kRetryMs;
             if (esp_wifi_connect() != ESP_OK) self->connecting_ = false;
