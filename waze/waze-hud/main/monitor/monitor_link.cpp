@@ -255,7 +255,7 @@ void MonitorLink::wifiTask(void *arg) {
                 self->connecting_ = false;
                 nextTry = 0;
             }
-        } else if (!want && running) {
+        } else if (!want && running && !self->suspended_) {
             if (sock >= 0) { close(sock); sock = -1; }
             esp_wifi_stop();
             running = false;
