@@ -8,6 +8,8 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include <algorithm>
+#include "esp_timer.h"
+#include "system/weather.h"
 #include <ctime>
 #include <cmath>
 #include <cstdio>
@@ -1640,8 +1642,15 @@ void HudRenderer::renderStatus(Canvas &canvas, const Rect &region, const HudStat
         char dateText[48];
         std::snprintf(dateText, sizeof(dateText), "%s, %02d/%02d/%04d", kDays[tmNow.tm_wday],
                       tmNow.tm_mday, tmNow.tm_mon + 1, tmNow.tm_year + 1900);
-        canvas.fontTextScaled(cardX - region.x, cardY + 18 - region.y, timeText, assets::kTextLarge, colors::Cyan, 3.0f, cardW, true);
-        canvas.fontText(cardX - region.x, cardY + 112 - region.y, dateText, assets::kTextMedium, colors::White, cardW, true);
+        canvas.fontTextScaled(cardX - region.x, cardY + 6 - region.y, timeText, assets::kTextLarge, colors::Cyan, 3.0f, cardW, true);
+        canvas.fontText(cardX - region.x, cardY + 92 - region.y, dateText, assets::kTextMedium, colors::White, cardW, true);
+
+        const weather::Data w = weather::snapshot();
+        if (w.updatedUs != 0 && esp_timer_get_time() - w.updatedUs < 3600LL * 1000000LL) {
+            char weatherText[64];
+            std::snprintf(weatherText, sizeof(weatherText), "%s  |  %d độ C", w.place, w.temperature);
+            canvas.fontText(cardX - region.x, cardY + 120 - region.y, weatherText, assets::kTextMedium, colors::Amber, cardW, true);
+        }
     } else if (state.signalStale) {
         canvas.fontText(cardX + 15 - region.x, cardY + 25 - region.y, "Mất kết nối với điện thoại", assets::kTextMedium, colors::Amber, cardW - 30, false);
         canvas.fontText(cardX + 15 - region.x, cardY + 60 - region.y, "Đang tự động kết nối lại...", assets::kTextSmall, colors::White, cardW - 30, false);

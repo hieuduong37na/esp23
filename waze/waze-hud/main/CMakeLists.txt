@@ -23,7 +23,7 @@ idf_component_register(
         "ota/wifi_ota_manager.cpp"
         "touch/touch_sensor.cpp"
     INCLUDE_DIRS "."
-    REQUIRES bt esp_adc esp_lcd esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_usb_serial_jtag esp_hw_support nvs_flash ${WAZE_HUD_JSON_COMPONENT} esp_wifi esp_http_server esp_netif app_update
+    REQUIRES bt esp_adc esp_lcd esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_usb_serial_jtag esp_hw_support nvs_flash ${WAZE_HUD_JSON_COMPONENT} esp_wifi esp_http_server esp_netif app_update esp_http_client
 )
 
 target_compile_options(${COMPONENT_LIB} PRIVATE
