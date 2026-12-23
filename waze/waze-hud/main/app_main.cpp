@@ -7,6 +7,7 @@
 #include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_netif_sntp.h"
 #include "esp_netif.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -404,7 +405,13 @@ extern "C" void app_main() {
 #if CONFIG_WAZE_HUD_BOARD_C3_ST7789
     ESP_ERROR_CHECK(startBuzzer());
 #endif
-    if (personal::kEnableMonitor) (void)MonitorLink::instance().init();
+    if (personal::kEnableMonitor) {
+        (void)MonitorLink::instance().init();
+        // Dong bo gio qua WiFi cho dong ho man hinh cho
+        esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+        const esp_err_t sntpResult = esp_netif_sntp_init(&sntp);
+        if (sntpResult != ESP_OK) ESP_LOGW("APP", "SNTP failed: %s", esp_err_to_name(sntpResult));
+    }
     ESP_ERROR_CHECK(TouchSensor::instance().init());
 #if CONFIG_WAZE_HUD_DISPLAY_CYD_28 && !CONFIG_WAZE_HUD_BOARD_C3_ST7789
     ESP_ERROR_CHECK(startOverspeedLed());
