@@ -8,6 +8,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include <algorithm>
+#include <ctime>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1622,7 +1623,26 @@ void HudRenderer::renderStatus(Canvas &canvas, const Rect &region, const HudStat
     canvas.line(cardX - region.x, cardY - region.y, cardX - region.x, cardY + cardH - region.y, colors::Muted);
     canvas.line(cardX + cardW - region.x, cardY - region.y, cardX + cardW - region.x, cardY + cardH - region.y, colors::Muted);
 
-    if (state.signalStale) {
+    // Dong ho man hinh cho: uu tien gio SNTP (WiFi), neu chua co thi dung gio dien thoai da gui
+    const time_t sntpNow = std::time(nullptr);
+    const int64_t phoneMs = localClockMillis(state);
+    time_t localNow = 0;
+    if (sntpNow > 1700000000) localNow = sntpNow + 7 * 3600;   // gio Viet Nam (UTC+7)
+    else if (phoneMs != INT64_MIN) localNow = static_cast<time_t>(phoneMs / 1000);
+
+    if (!state.signalStale && localNow != 0) {
+        std::tm tmNow{};
+        gmtime_r(&localNow, &tmNow);
+        static const char *const kDays[] = {"Chủ nhật", "Thứ hai", "Thứ ba", "Thứ tư",
+                                            "Thứ năm", "Thứ sáu", "Thứ bảy"};
+        char timeText[8];
+        std::snprintf(timeText, sizeof(timeText), "%02d:%02d", tmNow.tm_hour, tmNow.tm_min);
+        char dateText[48];
+        std::snprintf(dateText, sizeof(dateText), "%s, %02d/%02d/%04d", kDays[tmNow.tm_wday],
+                      tmNow.tm_mday, tmNow.tm_mon + 1, tmNow.tm_year + 1900);
+        canvas.fontTextScaled(cardX - region.x, cardY + 18 - region.y, timeText, assets::kTextLarge, colors::Cyan, 3.0f, cardW, true);
+        canvas.fontText(cardX - region.x, cardY + 112 - region.y, dateText, assets::kTextMedium, colors::White, cardW, true);
+    } else if (state.signalStale) {
         canvas.fontText(cardX + 15 - region.x, cardY + 25 - region.y, "Mất kết nối với điện thoại", assets::kTextMedium, colors::Amber, cardW - 30, false);
         canvas.fontText(cardX + 15 - region.x, cardY + 60 - region.y, "Đang tự động kết nối lại...", assets::kTextSmall, colors::White, cardW - 30, false);
         canvas.fontText(cardX + 15 - region.x, cardY + 85 - region.y, "Kiểm tra lại Bluetooth / Cáp trên máy", assets::kTextSmall, colors::Muted, cardW - 30, false);
