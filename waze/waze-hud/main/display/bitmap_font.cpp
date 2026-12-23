@@ -894,6 +894,10 @@ void Canvas::fontTextScaled(int x, int y, const char *utf8, const assets::Bitmap
     auto drawCodepointScaled = [&](uint32_t codepoint) {
         const assets::FontGlyph *glyph = fontGlyph(font, codepoint);
         if (!glyph) return;
+        if (glyph->width == 0 || glyph->height == 0) {     // dau cach: khong co anh, chi di chuyen con tro
+            x += static_cast<int>(std::round(glyph->advance * scale));
+            return;
+        }
         const int destW = std::max(1, static_cast<int>(std::round(glyph->width * scale)));
         const int destH = std::max(1, static_cast<int>(std::round(glyph->height * scale)));
         const int glyphX = x + static_cast<int>(std::round(glyph->xOffset * scale));
