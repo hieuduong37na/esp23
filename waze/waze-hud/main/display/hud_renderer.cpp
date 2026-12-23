@@ -1652,15 +1652,16 @@ void HudRenderer::renderStatus(Canvas &canvas, const Rect &region, const HudStat
         canvas.fontText(cardX + 38 - region.x, cardY + 106 - region.y, step3, assets::kTextSmall, colors::White, cardW - 46, false);
     }
 
-    // Footer hints (sy = 196..236)
-    char hintBuf[64];
+    // Footer: WiFi, mat khau va dia chi IP
     char wifiIp[16];
     MonitorLink::instance().wifiIp(wifiIp, sizeof(wifiIp));
-    std::snprintf(hintBuf, sizeof(hintBuf), "BLE: WazeHUD  |  WiFi: %s", wifiIp[0] ? wifiIp : "--");
-    const char *subhint = kIsUsb ? "Baudrate: 115200 bps | Cấp quyền USB" : hintBuf;
-    canvas.fontText(0 - region.x, 198 - region.y, subhint, assets::kTextSmall, colors::Cyan, layout::Width, true);
-
-    canvas.fontText(0 - region.x, 218 - region.y, "wazemod.io.vn - f38 VOZ", assets::kTextSmall, colors::Muted, layout::Width, true);
+    char wifiLine[96];
+    std::snprintf(wifiLine, sizeof(wifiLine), "WiFi: %s  |  MK: %s", personal::kWifiName,
+                  personal::kWifiPass[0] ? personal::kWifiPass : "--");
+    char ipLine[48];
+    std::snprintf(ipLine, sizeof(ipLine), "Web: http://%s", wifiIp[0] ? wifiIp : "192.168.4.1");
+    canvas.fontText(0 - region.x, 198 - region.y, wifiLine, assets::kTextSmall, colors::Cyan, layout::Width, true);
+    canvas.fontText(0 - region.x, 218 - region.y, ipLine, assets::kTextSmall, colors::Amber, layout::Width, true);
 }
 
 #if CONFIG_WAZE_HUD_DISPLAY_CYD_28
