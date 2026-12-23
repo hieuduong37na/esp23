@@ -17,6 +17,8 @@ namespace waze_hud::weather {
 struct Data {
     char place[40];
     int temperature;
+    int code;            // ma thoi tiet WMO
+    bool night;
     int64_t updatedUs;   // 0 = chua co du lieu
 };
 
@@ -71,7 +73,7 @@ inline bool update() {
 
     char url[160];
     std::snprintf(url, sizeof(url),
-                  "http://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m",
+                  "http://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code,is_day",
                   lat, lon);
     cJSON *json = getJson(url);
     const cJSON *temp = cJSON_GetObjectItem(cJSON_GetObjectItem(json, "current"), "temperature_2m");
@@ -80,6 +82,11 @@ inline bool update() {
         std::lock_guard<std::mutex> lock(gMutex);
         std::snprintf(gData.place, sizeof(gData.place), "%s", place);
         gData.temperature = static_cast<int>(temp->valuedouble + (temp->valuedouble < 0 ? -0.5 : 0.5));
+        const cJSON *current = cJSON_GetObjectItem(json, "current");
+        const cJSON *code = cJSON_GetObjectItem(current, "weather_code");
+        const cJSON *isDay = cJSON_GetObjectItem(current, "is_day");
+        gData.code = cJSON_IsNumber(code) ? code->valueint : 0;
+        gData.night = cJSON_IsNumber(isDay) && isDay->valueint == 0;
         gData.updatedUs = esp_timer_get_time();
     }
     cJSON_Delete(json);
