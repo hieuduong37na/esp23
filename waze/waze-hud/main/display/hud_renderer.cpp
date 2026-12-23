@@ -1649,7 +1649,38 @@ void HudRenderer::renderStatus(Canvas &canvas, const Rect &region, const HudStat
         if (w.updatedUs != 0 && esp_timer_get_time() - w.updatedUs < 3600LL * 1000000LL) {
             char weatherText[64];
             std::snprintf(weatherText, sizeof(weatherText), "%s  |  %d độ C", w.place, w.temperature);
-            canvas.fontText(cardX - region.x, cardY + 120 - region.y, weatherText, assets::kTextMedium, colors::Amber, cardW, true);
+            canvas.fontText(cardX + 40 - region.x, cardY + 120 - region.y, weatherText, assets::kTextMedium, colors::Amber, cardW - 40, true);
+
+            // Bieu tuong: troi quang = mat troi/trang, co may = may, mua = may + giot nuoc
+            const int ix = cardX + 24 - region.x;
+            const int iy = cardY + 128 - region.y;
+            const bool clear = w.code <= 1;
+            const bool rain = w.code >= 51;
+            if (w.code <= 2) {   // mat troi hoac trang (kem may neu ma = 2)
+                const uint16_t sun = w.night ? colors::White : colors::Amber;
+                canvas.fillCircle(ix, iy, 7, sun);
+                if (w.night) {
+                    canvas.fillCircle(ix + 4, iy - 3, 6, colors::Background);
+                } else {
+                    canvas.line(ix - 13, iy, ix - 10, iy, sun);
+                    canvas.line(ix + 10, iy, ix + 13, iy, sun);
+                    canvas.line(ix, iy - 13, ix, iy - 10, sun);
+                    canvas.line(ix, iy + 10, ix, iy + 13, sun);
+                    canvas.line(ix - 9, iy - 9, ix - 7, iy - 7, sun);
+                    canvas.line(ix + 7, iy + 7, ix + 9, iy + 9, sun);
+                    canvas.line(ix - 9, iy + 9, ix - 7, iy + 7, sun);
+                    canvas.line(ix + 7, iy - 7, ix + 9, iy - 9, sun);
+                }
+            }
+            if (!clear) {   // dam may
+                canvas.fillCircle(ix - 5, iy + 3, 6, colors::White);
+                canvas.fillCircle(ix + 2, iy - 1, 8, colors::White);
+                canvas.fillCircle(ix + 9, iy + 4, 5, colors::White);
+                canvas.fillRect(ix - 5, iy + 3, 15, 7, colors::White);
+            }
+            if (rain) {
+                for (int drop = -5; drop <= 7; drop += 6) canvas.line(ix + drop, iy + 12, ix + drop - 2, iy + 16, colors::Amber);
+            }
         }
     } else if (state.signalStale) {
         canvas.fontText(cardX + 15 - region.x, cardY + 25 - region.y, "Mất kết nối với điện thoại", assets::kTextMedium, colors::Amber, cardW - 30, false);
