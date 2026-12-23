@@ -204,7 +204,7 @@ def open_port(name):
     ser.port, ser.baudrate = name, 115200
     ser.dtr = False     # tranh reset mach khi mo cong
     ser.rts = False
-    ser.write_timeout = 2
+    ser.write_timeout = 0.3
     ser.open()
     return ser
 
@@ -253,6 +253,7 @@ def main():
     udp = UdpSender(cfg)
     psutil.cpu_percent(None)
     ser, next_nas, next_usb = None, 0.0, 0.0
+    timeouts = 0
     wifi = cfg["wifi"]
     print("HUD Monitor dang chay (WiFi + USB). Dong cua so de dung.")
     while True:
@@ -268,7 +269,8 @@ def main():
                         ser.write(("W|%s|%s\n" % (wifi["ssid"], wifi["password"])).encode())
                         print("Da gui cai dat WiFi cho HUD")
                 except serial.SerialException as e:
-                    print("Khong mo duoc", name, e)
+                    print("Khong mo duoc", name, "- co the chuong trinh khac (Serial Monitor, trang nap firmware...) "
+                          "dang giu cong. Hay dong chung lai.", e)
                     ser = None
 
         lines = [pc_line(cfg, sensors, meter)]
@@ -284,6 +286,17 @@ def main():
             if ser is not None:
                 try:
                     ser.write(line.encode())
+                    timeouts = 0
+                except serial.SerialTimeoutException:
+                    # HUD khong doc du lieu: giu nguyen cong, khong ngat ket noi
+                    timeouts += 1
+                    try:
+                        ser.reset_output_buffer()
+                    except Exception:
+                        pass
+                    if timeouts == 3:
+                        print("HUD khong doc du lieu USB. Hay bat kEnableMonitor = true trong personal.h, "
+                              "build va nap lai firmware. (Du lieu qua WiFi van gui binh thuong.)")
                 except (serial.SerialException, OSError) as e:
                     print("Mat ket noi USB:", e)
                     try:
