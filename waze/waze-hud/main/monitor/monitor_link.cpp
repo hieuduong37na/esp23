@@ -1,7 +1,5 @@
 #include "monitor/monitor_link.h"
 
-#include "bluetooth/ble_transport.h"
-
 #include "driver/usb_serial_jtag.h"
 #include "esp_event.h"
 #include "esp_log.h"
@@ -25,7 +23,7 @@ constexpr char kTag[] = "MONITOR";
 constexpr int64_t kFreshMs = 5000;
 constexpr int64_t kPageMs = 6000;
 constexpr int kUdpPort = 4210;
-constexpr int64_t kRetryMs = 60000;   // quet WiFi thua hon de nhuong song cho BLE
+constexpr int64_t kRetryMs = 15000;
 portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 
 int64_t nowMs() { return esp_timer_get_time() / 1000; }
@@ -46,14 +44,15 @@ esp_err_t MonitorLink::init() {
     loadCredentials();
 
     usb_serial_jtag_driver_config_t config = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
-    config.rx_buffer_size = 1024;
-    config.tx_buffer_size = 256;
+    config.rx_buffer_size = 512;
+    config.tx_buffer_size = 128;
     const esp_err_t usb = usb_serial_jtag_driver_install(&config);
     if (usb != ESP_OK && usb != ESP_ERR_INVALID_STATE)
         ESP_LOGW(kTag, "USB driver install failed: %s", esp_err_to_name(usb));
     else
-        xTaskCreate(usbTask, "monitor_usb", 4096, this, 2, nullptr);
+        xTaskCreate(usbTask, "monitor_usb", 3072, this, 2, nullptr);
 
+    ESP_LOGW(kTag, "Monitor bat, free heap=%u", static_cast<unsigned>(esp_get_free_heap_size()));
     // WiFi chi duoc khoi tao khi da co mat khau WiFi (xem wifiTask), de khong anh huong BLE
     return xTaskCreate(wifiTask, "monitor_wifi", 4096, this, 2, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
@@ -225,9 +224,8 @@ void MonitorLink::wifiTask(void *arg) {
     char buffer[300];
 
     for (;;) {
-        // Dien thoai da noi BLE (ke ca luc dang bat tay) thi tat WiFi
-        const bool want = self->ssid_[0] && !self->suspended_ && !self->hudLive() &&
-                          !BleTransport::instance().connected();
+        // Khi dien thoai dang gui HUD, tat WiFi de khong lam nhieu BLE
+        const bool want = self->ssid_[0] && !self->suspended_ && !self->hudLive();
         if (self->restartWifi_ && running) {
             esp_wifi_stop();
             running = false;
