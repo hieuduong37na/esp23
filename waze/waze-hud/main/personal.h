@@ -4,7 +4,7 @@
 
 namespace waze_hud::personal {
 // === CONG TAC TINH NANG: bat tung cai de tim cai gay loi ===
-constexpr bool kEnableMonitor = true;   // true = bang thong so may tinh/NAS/dien thoai (USB + WiFi)
+constexpr bool kEnableMonitor = true;    // true = bang thong so may tinh/NAS/dien thoai (USB + WiFi)
 constexpr bool kBlePairing    = false;   // true = bat ghep doi "Just Works" + luu khoa BLE
 // Buoc 1: ca hai false  -> giong firmware goc ve Bluetooth. Thu ket noi Waze Mod.
 // Buoc 2: kBlePairing = true. Buoc 3: kEnableMonitor = true.
