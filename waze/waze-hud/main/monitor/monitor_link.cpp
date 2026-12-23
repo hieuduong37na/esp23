@@ -375,6 +375,14 @@ void MonitorLink::wifiEvent(void *arg, const char *base, int32_t id, void *data)
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         const auto *event = static_cast<ip_event_got_ip_t *>(data);
         std::snprintf(self->ip_, sizeof(self->ip_), IPSTR, IP2STR(&event->ip_info.ip));
+        // Dat may chu DNS de tra duoc ten mien (thoi tiet, gio)
+        esp_netif_dns_info_t dns{};
+        dns.ip.type = ESP_IPADDR_TYPE_V4;
+        IP4_ADDR(&dns.ip.u_addr.ip4, 8, 8, 8, 8);
+        const esp_err_t dnsErr = esp_netif_set_dns_info(event->esp_netif, ESP_NETIF_DNS_MAIN, &dns);
+        IP4_ADDR(&dns.ip.u_addr.ip4, 1, 1, 1, 1);
+        (void)esp_netif_set_dns_info(event->esp_netif, ESP_NETIF_DNS_BACKUP, &dns);
+        ESP_LOGW(kTag, "WIFI nha: ip=%s dns=%s", self->ip_, esp_err_to_name(dnsErr));
         self->gotIp_ = true;
         self->connecting_ = false;
     }
