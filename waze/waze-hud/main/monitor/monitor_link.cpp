@@ -429,6 +429,20 @@ void MonitorLink::wifiTask(void *arg) {
                      esp_err_to_name(modeErr), esp_err_to_name(apErr), esp_err_to_name(startErr),
                      static_cast<unsigned>(esp_get_free_heap_size()));
             if (startErr == ESP_OK) {
+                // Khoi dong lai may chu DHCP de dien thoai tu nhan IP
+                vTaskDelay(pdMS_TO_TICKS(500));   // cho su kien AP_START chay xong
+                esp_netif_t *apNet = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+                if (apNet) {
+                    (void)esp_netif_dhcps_stop(apNet);
+                    esp_netif_ip_info_t info{};
+                    IP4_ADDR(&info.ip, 192, 168, 4, 1);
+                    IP4_ADDR(&info.gw, 192, 168, 4, 1);
+                    IP4_ADDR(&info.netmask, 255, 255, 255, 0);
+                    const esp_err_t ipErr = esp_netif_set_ip_info(apNet, &info);
+                    const esp_err_t dhcpErr = esp_netif_dhcps_start(apNet);
+                    ESP_LOGW(kTag, "WIFI-AP DHCP: ip=%s start=%s up=%d", esp_err_to_name(ipErr),
+                             esp_err_to_name(dhcpErr), static_cast<int>(esp_netif_is_netif_up(apNet)));
+                }
                 self->startWeb();
                 ESP_LOGW(kTag, "WIFI-AP web server: %s", self->server_ ? "OK" : "LOI");
                 running = true;
