@@ -412,11 +412,16 @@ void MonitorLink::wifiTask(void *arg) {
             ap.ap.ssid_len = static_cast<uint8_t>(nameLen);
             ap.ap.max_connection = 2;
             ap.ap.authmode = keyLen >= 8 ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-            esp_wifi_set_mode(WIFI_MODE_APSTA);
-            esp_wifi_set_config(WIFI_IF_AP, &ap);
+            const esp_err_t modeErr = esp_wifi_set_mode(WIFI_MODE_APSTA);
+            const esp_err_t apErr = esp_wifi_set_config(WIFI_IF_AP, &ap);
             esp_wifi_set_config(WIFI_IF_STA, &wc);
-            if (esp_wifi_start() == ESP_OK) {
+            const esp_err_t startErr = esp_wifi_start();
+            ESP_LOGW(kTag, "WIFI-AP '%s': mode=%s config=%s start=%s heap=%u", personal::kWifiName,
+                     esp_err_to_name(modeErr), esp_err_to_name(apErr), esp_err_to_name(startErr),
+                     static_cast<unsigned>(esp_get_free_heap_size()));
+            if (startErr == ESP_OK) {
                 self->startWeb();
+                ESP_LOGW(kTag, "WIFI-AP web server: %s", self->server_ ? "OK" : "LOI");
                 running = true;
                 self->connecting_ = false;
                 nextTry = 0;
