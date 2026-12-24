@@ -34,6 +34,7 @@ jobs:
         run: |
           mkdir site
           cp waze/waze-hud/build-c3/firmware.bin site/
+          cp waze/waze-hud/build-c3/waze_hud_cyd_28.bin site/
           cat > site/manifest.json <<EOF
           {
             "name": "WazeHUD ESP32-C3",
@@ -55,7 +56,8 @@ jobs:
             <h1>WazeHUD ESP32-C3</h1>
             <p>Bản build #${{ github.run_number }}</p>
             <esp-web-install-button manifest="manifest.json"></esp-web-install-button>
-            <p><a href="firmware.bin" download>Tải firmware.bin</a> (địa chỉ 0x0)</p>
+            <p><a href="firmware.bin" download>Tải firmware.bin</a> (nạp USB, địa chỉ 0x0)</p>
+            <p><a href="waze_hud_cyd_28.bin" download>Tải waze_hud_cyd_28.bin</a> (nạp WiFi OTA)</p>
             <p>Mã nguồn theo giấy phép GPLv3, nằm trong kho GitHub này.</p>
           </body>
           </html>
