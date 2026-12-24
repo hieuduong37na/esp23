@@ -20,7 +20,7 @@ public:
                 const SystemStatusSnapshot &systemStatus);
     bool animationActive() const {
         return marqueeActive_ || clockActive_ || nextStreetMarqueeActive_ || overspeedActive_ ||
-               previousOtaActive_ || previousOtaConfirming_ || flipActive_;
+               previousOtaActive_ || previousOtaConfirming_;
     }
 
 private:
@@ -80,10 +80,6 @@ private:
     int64_t idleRenderedWeatherUs_{0};
     char idleRenderedWifiIp_[16]{};
     bool idleRenderedSignalStale_{false};
-    int64_t flipMinute_{INT64_MIN};   // phut dang hien tren man hinh cho
-    int64_t flipStartUs_{0};
-    float flipProgress_{1.0F};
-    bool flipActive_{false};
 };
 
 }  // namespace waze_hud
