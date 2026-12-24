@@ -76,6 +76,10 @@ private:
     uint16_t previousOtaTimeout_{0};
     uint8_t previousConfirmSeconds_{0};
     uint8_t previousConfirmHold_{0};
+    int64_t idleRenderedMinute_{INT64_MIN};
+    int64_t idleRenderedWeatherUs_{0};
+    char idleRenderedWifiIp_[16]{};
+    bool idleRenderedSignalStale_{false};
 };
 
 }  // namespace waze_hud

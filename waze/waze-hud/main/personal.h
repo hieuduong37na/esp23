@@ -19,7 +19,7 @@ constexpr uint16_t kSpeedOver = colors::Red;
 constexpr char kWifiName[]   = "WazeHUD-Setup";   // ten WiFi hien tren man hinh cho
 constexpr char kWifiPass[]   = "hud478876";                // dien dung mat khau WiFi do
 // Vi tri cho nhiet do. De ten trong = tu doan theo IP (co the sai thanh pho).
-constexpr char kWeatherPlace[] = "";
-constexpr double kWeatherLat   = 0.0;
-constexpr double kWeatherLon   = 0.0;
+constexpr char kWeatherPlace[] = "Biên Hòa";
+constexpr double kWeatherLat   = 10.9465;
+constexpr double kWeatherLon   = 106.8235;
 }  // namespace waze_hud::personal

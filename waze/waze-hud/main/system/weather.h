@@ -112,16 +112,16 @@ inline bool update() {
         const cJSON *code = cJSON_GetObjectItem(current, "weather_code");
         const cJSON *isDay = cJSON_GetObjectItem(current, "is_day");
         const int rounded = static_cast<int>(temp->valuedouble + (temp->valuedouble < 0 ? -0.5 : 0.5));
+        const int wmoCode = cJSON_IsNumber(code) ? code->valueint : 0;
         {
             std::lock_guard<std::mutex> lock(gMutex);
             std::snprintf(gData.place, sizeof(gData.place), "%s", place);
             gData.temperature = rounded;
-            gData.code = cJSON_IsNumber(code) ? code->valueint : 0;
+            gData.code = wmoCode;
             gData.night = cJSON_IsNumber(isDay) && isDay->valueint == 0;
             gData.updatedUs = esp_timer_get_time();
         }
-        ESP_LOGW("WEATHER", "Cap nhat OK: %s %dC code=%d", place, rounded,
-                 cJSON_IsNumber(code) ? code->valueint : 0);
+        ESP_LOGW("WEATHER", "Cap nhat OK: %s %dC code=%d", place, rounded, wmoCode);
     } else {
         ESP_LOGW("WEATHER", "Khong lay duoc nhiet do tu open-meteo.com");
     }
@@ -148,6 +148,6 @@ inline void task(void *) {
     }
 }
 
-inline void start() { (void)xTaskCreate(task, "weather", 3584, nullptr, 3, nullptr); }
+inline void start() { (void)xTaskCreate(task, "weather", 4096, nullptr, 3, nullptr); }
 
 }  // namespace waze_hud::weather

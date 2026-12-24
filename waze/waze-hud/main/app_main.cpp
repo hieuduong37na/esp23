@@ -408,8 +408,9 @@ extern "C" void app_main() {
 #endif
     if (personal::kEnableMonitor) {
         (void)MonitorLink::instance().init();
-        // Dong bo gio qua WiFi cho dong ho man hinh cho
+        // Chi bat dau dong bo gio sau khi WiFi nha da nhan IP
         esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+        sntp.start = false;
         const esp_err_t sntpResult = esp_netif_sntp_init(&sntp);
         if (sntpResult != ESP_OK) ESP_LOGW("APP", "SNTP failed: %s", esp_err_to_name(sntpResult));
         weather::start();

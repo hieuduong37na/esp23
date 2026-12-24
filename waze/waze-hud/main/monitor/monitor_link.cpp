@@ -1,25 +1,27 @@
 #include "monitor/monitor_link.h"
 
 #include "driver/usb_serial_jtag.h"
-#include "esp_http_server.h"
-#include "monitor/web_page.h"
-#include "monitor/web_util.h"
-#include "personal.h"
 #include "esp_event.h"
+#include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_netif_sntp.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
+#include "monitor/web_page.h"
+#include "monitor/web_util.h"
 #include "nvs.h"
+#include "personal.h"
 #include "state/hud_state_store.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 
 namespace waze_hud {
 namespace {
@@ -29,10 +31,13 @@ constexpr int64_t kPageMs = 6000;
 constexpr int kUdpPort = 4210;
 constexpr int64_t kRetryMs = 30000;
 constexpr int64_t kForceConnectWindowMs = 25000;
+constexpr int64_t kApFallbackMs = 25000;
+constexpr int64_t kBleCooldownMs = 15000;
 
 portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 volatile int64_t forceConnectUntilMs = 0;
 volatile bool wifiScanBusy = false;
+volatile bool apActive = false;
 
 int64_t nowMs() { return esp_timer_get_time() / 1000; }
 
@@ -47,13 +52,43 @@ void fillStaConfig(wifi_config_t &wc, const char *ssid, const char *pass) {
     wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
 }
+
+void fillApConfig(wifi_config_t &ap) {
+    ap = {};
+    const size_t nameLen = std::min<size_t>(std::strlen(personal::kWifiName), sizeof(ap.ap.ssid));
+    const size_t keyLen = std::min<size_t>(std::strlen(personal::kWifiPass), sizeof(ap.ap.password) - 1);
+    std::memcpy(ap.ap.ssid, personal::kWifiName, nameLen);
+    std::memcpy(ap.ap.password, personal::kWifiPass, keyLen);
+    ap.ap.ssid_len = static_cast<uint8_t>(nameLen);
+    ap.ap.channel = 1;
+    ap.ap.max_connection = 2;
+    ap.ap.beacon_interval = 100;
+    ap.ap.authmode = keyLen >= 8 ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    ap.ap.pmf_cfg.capable = true;
+    ap.ap.pmf_cfg.required = false;
+}
+
+void setupApDhcp() {
+    if (!esp_netif_get_handle_from_ifkey("WIFI_AP_DEF")) esp_netif_create_default_wifi_ap();
+    vTaskDelay(pdMS_TO_TICKS(300));
+    esp_netif_t *apNet = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    if (!apNet) return;
+    (void)esp_netif_dhcps_stop(apNet);
+    esp_netif_ip_info_t info{};
+    IP4_ADDR(&info.ip, 192, 168, 4, 1);
+    IP4_ADDR(&info.gw, 192, 168, 4, 1);
+    IP4_ADDR(&info.netmask, 255, 255, 255, 0);
+    const esp_err_t ipErr = esp_netif_set_ip_info(apNet, &info);
+    const esp_err_t dhcpErr = esp_netif_dhcps_start(apNet);
+    ESP_LOGW(kTag, "WIFI-AP DHCP: ip=%s start=%s up=%d", esp_err_to_name(ipErr),
+             esp_err_to_name(dhcpErr), static_cast<int>(esp_netif_is_netif_up(apNet)));
+}
 }  // namespace
 
 // ---------------- Trang cai dat ----------------
 struct WebHandlers {
     static MonitorLink &link() { return MonitorLink::instance(); }
 
-    // Dang nhap: ten "admin", mat khau = kWifiPass (hien tren man hinh HUD)
     static bool allowed(httpd_req_t *req) {
         char plain[80];
         char code[120];
@@ -103,9 +138,10 @@ struct WebHandlers {
         const auto fresh = [&](int i) { return (last[i] > 0 && nowMs() - last[i] < kFreshMs) ? 1 : 0; };
         char json[384];
         std::snprintf(json, sizeof(json),
-                      "{\"sta\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"ap\":true,\"f\":[%d,%d,%d],"
+                      "{\"sta\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"ap\":%s,\"f\":[%d,%d,%d],"
                       "\"heap\":%u,\"mode\":%d,\"src\":%d}",
-                      self.gotIp_ ? "true" : "false", ssid, self.gotIp_ ? self.ip_ : "", fresh(0), fresh(1), fresh(2),
+                      self.gotIp_ ? "true" : "false", ssid, self.gotIp_ ? self.ip_ : "",
+                      apActive ? "true" : "false", fresh(0), fresh(1), fresh(2),
                       static_cast<unsigned>(esp_get_free_heap_size()), self.mode_, self.source_);
         return sendText(req, "application/json", json);
     }
@@ -115,7 +151,7 @@ struct WebHandlers {
         MonitorLink &self = link();
         wifiScanBusy = true;
         if (!self.gotIp_) {
-            esp_wifi_disconnect();   // dung thu ket noi de quet khong bao ESP_ERR_WIFI_STATE
+            esp_wifi_disconnect();
             self.connecting_ = false;
             vTaskDelay(pdMS_TO_TICKS(150));
         }
@@ -208,8 +244,8 @@ struct WebHandlers {
 void MonitorLink::startWeb() {
     if (server_) return;
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.stack_size = 4608;
-    config.max_open_sockets = 3;
+    config.stack_size = 3584;
+    config.max_open_sockets = 2;
     config.lru_purge_enable = true;
     httpd_handle_t server = nullptr;
     if (httpd_start(&server, &config) != ESP_OK) return;
@@ -261,7 +297,6 @@ esp_err_t MonitorLink::init() {
 
 bool MonitorLink::initWifi() {
     if (!esp_netif_get_handle_from_ifkey("WIFI_STA_DEF")) esp_netif_create_default_wifi_sta();
-    if (!esp_netif_get_handle_from_ifkey("WIFI_AP_DEF")) esp_netif_create_default_wifi_ap();
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     const esp_err_t err = esp_wifi_init(&cfg);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
@@ -271,7 +306,7 @@ bool MonitorLink::initWifi() {
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifiEvent, this);
     esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, &wifiEvent, this);
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
-    esp_wifi_set_mode(WIFI_MODE_APSTA);
+    esp_wifi_set_mode(WIFI_MODE_STA);
     esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     ESP_LOGW(kTag, "WiFi san sang, free heap=%u", static_cast<unsigned>(esp_get_free_heap_size()));
     return true;
@@ -300,7 +335,7 @@ void MonitorLink::feed(LineBuf &buf, char byte, bool fromUsb) {
 
 // ---------------- Phan tich dong ----------------
 void MonitorLink::parseLine(char *line, bool fromUsb) {
-    if (line[0] == 'W' && line[1] == '|') {            // W|ssid|password (chi tu USB)
+    if (line[0] == 'W' && line[1] == '|') {
         if (!fromUsb) return;
         char *ssid = line + 2;
         char *sep = std::strchr(ssid, '|');
@@ -399,7 +434,6 @@ void MonitorLink::setCredentials(const char *ssid, const char *pass) {
             nvs_close(nvs);
         }
     }
-    // Cho phep thu noi WiFi nha ngay trong 25 giay ke ca khi dien thoai dang o trang cau hinh AP
     forceConnectUntilMs = nowMs() + kForceConnectWindowMs;
     restartWifi_ = true;
     ESP_LOGW(kTag, "Ap dung WiFi nha: %s", ssid_);
@@ -411,8 +445,12 @@ void MonitorLink::wifiIp(char *out, size_t size) {
 
 void MonitorLink::suspendWifi() {
     suspended_ = true;
-    stopWeb();   // nhuong cong 80 cho OTA
-    esp_wifi_disconnect();
+    stopWeb();
+    (void)esp_wifi_disconnect();
+    (void)esp_wifi_stop();
+    apActive = false;
+    gotIp_ = false;
+    connecting_ = false;
 }
 
 void MonitorLink::wifiEvent(void *arg, const char *base, int32_t id, void *data) {
@@ -441,7 +479,8 @@ void MonitorLink::wifiEvent(void *arg, const char *base, int32_t id, void *data)
             const esp_err_t dnsErr = esp_netif_set_dns_info(event->esp_netif, ESP_NETIF_DNS_MAIN, &dns);
             IP4_ADDR(&dns.ip.u_addr.ip4, 1, 1, 1, 1);
             (void)esp_netif_set_dns_info(event->esp_netif, ESP_NETIF_DNS_BACKUP, &dns);
-            ESP_LOGW(kTag, "WIFI nha: ip=%s dns=%s", self->ip_, esp_err_to_name(dnsErr));
+            ESP_LOGW(kTag, "WIFI nha: ip=%s dns=%s heap=%u", self->ip_, esp_err_to_name(dnsErr),
+                     static_cast<unsigned>(esp_get_free_heap_size()));
             forceConnectUntilMs = 0;
             self->gotIp_ = true;
             self->connecting_ = false;
@@ -453,31 +492,53 @@ void MonitorLink::wifiTask(void *arg) {
     auto *self = static_cast<MonitorLink *>(arg);
     bool running = false;
     bool ready = false;
+    bool sntpStartedOnce = false;
+    bool sntpTriggered = false;
     int sock = -1;
     int64_t nextTry = 0;
+    int64_t staStartedAt = 0;
+    int64_t sntpCheckAt = 0;
+    int64_t bleCooldownUntil = 0;
     char buffer[300];
 
     for (;;) {
-        const bool want = !self->suspended_ && !self->hudLive();
+        if (self->suspended_) {
+            if (sock >= 0) { close(sock); sock = -1; }
+            running = false;
+            sntpTriggered = false;
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
 
-        // Cap nhat STA truc tiep ma KHONG stop SoftAP (tranh da vang dien thoai khoi trang cau hinh)
+        const bool live = self->hudLive();
+        if (live) bleCooldownUntil = nowMs() + kBleCooldownMs;
+        const bool want = !live && nowMs() >= bleCooldownUntil;
+
         if (self->restartWifi_ && running) {
             self->restartWifi_ = false;
             if (sock >= 0) { close(sock); sock = -1; }
             esp_wifi_disconnect();
             self->gotIp_ = false;
             self->connecting_ = false;
-            wifi_config_t wc{};
-            fillStaConfig(wc, self->ssid_, self->pass_);
-            const esp_err_t staErr = esp_wifi_set_config(WIFI_IF_STA, &wc);
-            ESP_LOGW(kTag, "Cap nhat STA '%s': %s", self->ssid_, esp_err_to_name(staErr));
-            nextTry = 0;
+            sntpTriggered = false;
+            if (self->ssid_[0] == 0) {
+                esp_wifi_stop();
+                running = false;
+                apActive = false;
+            } else {
+                wifi_config_t wc{};
+                fillStaConfig(wc, self->ssid_, self->pass_);
+                const esp_err_t staErr = esp_wifi_set_config(WIFI_IF_STA, &wc);
+                ESP_LOGW(kTag, "Cap nhat STA '%s': %s", self->ssid_, esp_err_to_name(staErr));
+                staStartedAt = nowMs();
+                nextTry = 0;
+            }
         } else {
             self->restartWifi_ = false;
         }
 
         if (want && !ready) {
-            if (nowMs() < 8000) {            // cho BLE khoi dong xong
+            if (nowMs() < 8000) {
                 vTaskDelay(pdMS_TO_TICKS(500));
                 continue;
             }
@@ -489,61 +550,66 @@ void MonitorLink::wifiTask(void *arg) {
         }
 
         if (want && !running) {
+            const bool needAp = (self->ssid_[0] == 0);
             wifi_config_t wc{};
             fillStaConfig(wc, self->ssid_, self->pass_);
-
-            wifi_config_t ap{};
-            const size_t nameLen = std::min<size_t>(std::strlen(personal::kWifiName), sizeof(ap.ap.ssid));
-            const size_t keyLen = std::min<size_t>(std::strlen(personal::kWifiPass), sizeof(ap.ap.password) - 1);
-            std::memcpy(ap.ap.ssid, personal::kWifiName, nameLen);
-            std::memcpy(ap.ap.password, personal::kWifiPass, keyLen);
-            ap.ap.ssid_len = static_cast<uint8_t>(nameLen);
-            ap.ap.channel = 1;
-            ap.ap.max_connection = 2;
-            ap.ap.beacon_interval = 100;
-            ap.ap.authmode = keyLen >= 8 ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-            ap.ap.pmf_cfg.capable = true;
-            ap.ap.pmf_cfg.required = false;
-
-            const esp_err_t modeErr = esp_wifi_set_mode(WIFI_MODE_APSTA);
-            const esp_err_t apErr = esp_wifi_set_config(WIFI_IF_AP, &ap);
+            esp_err_t modeErr = ESP_OK;
+            esp_err_t apErr = ESP_OK;
+            if (needAp) {
+                if (!esp_netif_get_handle_from_ifkey("WIFI_AP_DEF")) esp_netif_create_default_wifi_ap();
+                wifi_config_t ap{};
+                fillApConfig(ap);
+                modeErr = esp_wifi_set_mode(WIFI_MODE_APSTA);
+                apErr = esp_wifi_set_config(WIFI_IF_AP, &ap);
+            } else {
+                modeErr = esp_wifi_set_mode(WIFI_MODE_STA);
+            }
             const esp_err_t staErr = esp_wifi_set_config(WIFI_IF_STA, &wc);
             const esp_err_t startErr = esp_wifi_start();
-            ESP_LOGW(kTag, "WIFI-AP '%s': mode=%s ap=%s sta=%s start=%s heap=%u", personal::kWifiName,
-                     esp_err_to_name(modeErr), esp_err_to_name(apErr), esp_err_to_name(staErr),
-                     esp_err_to_name(startErr), static_cast<unsigned>(esp_get_free_heap_size()));
+            ESP_LOGW(kTag, "WIFI(%s): mode=%s ap=%s sta=%s start=%s heap=%u",
+                     needAp ? "APSTA" : "STA", esp_err_to_name(modeErr), esp_err_to_name(apErr),
+                     esp_err_to_name(staErr), esp_err_to_name(startErr),
+                     static_cast<unsigned>(esp_get_free_heap_size()));
             if (startErr == ESP_OK) {
                 esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
-                vTaskDelay(pdMS_TO_TICKS(400));
-                esp_netif_t *apNet = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
-                if (apNet) {
-                    (void)esp_netif_dhcps_stop(apNet);
-                    esp_netif_ip_info_t info{};
-                    IP4_ADDR(&info.ip, 192, 168, 4, 1);
-                    IP4_ADDR(&info.gw, 192, 168, 4, 1);
-                    IP4_ADDR(&info.netmask, 255, 255, 255, 0);
-                    const esp_err_t ipErr = esp_netif_set_ip_info(apNet, &info);
-                    const esp_err_t dhcpErr = esp_netif_dhcps_start(apNet);
-                    ESP_LOGW(kTag, "WIFI-AP DHCP: ip=%s start=%s up=%d", esp_err_to_name(ipErr),
-                             esp_err_to_name(dhcpErr), static_cast<int>(esp_netif_is_netif_up(apNet)));
-                }
+                apActive = needAp;
+                if (needAp) setupApDhcp();
                 if (!self->suspended_) self->startWeb();
-                ESP_LOGW(kTag, "WIFI-AP web server: %s", self->server_ ? "OK" : "LOI");
+                ESP_LOGW(kTag, "Web server: %s, free heap=%u", self->server_ ? "OK" : "LOI",
+                         static_cast<unsigned>(esp_get_free_heap_size()));
                 running = true;
                 self->connecting_ = false;
+                staStartedAt = nowMs();
                 nextTry = 0;
             }
-        } else if (!want && running && !self->suspended_) {
+        } else if (!want && running) {
             if (sock >= 0) { close(sock); sock = -1; }
             self->stopWeb();
+            esp_wifi_disconnect();
             esp_wifi_stop();
             running = false;
+            apActive = false;
             self->gotIp_ = false;
             self->connecting_ = false;
+            sntpTriggered = false;
+        }
+
+        // Neu da qua 25s khong vao duoc WiFi nha thi tu mo them AP WazeHUD-Setup de cau hinh
+        if (running && !apActive && !self->gotIp_ && nowMs() - staStartedAt >= kApFallbackMs) {
+            if (!esp_netif_get_handle_from_ifkey("WIFI_AP_DEF")) esp_netif_create_default_wifi_ap();
+            wifi_config_t ap{};
+            fillApConfig(ap);
+            if (esp_wifi_set_mode(WIFI_MODE_APSTA) == ESP_OK &&
+                esp_wifi_set_config(WIFI_IF_AP, &ap) == ESP_OK) {
+                apActive = true;
+                setupApDhcp();
+                ESP_LOGW(kTag, "Khong thay WiFi nha -> da bat AP '%s', heap=%u", personal::kWifiName,
+                         static_cast<unsigned>(esp_get_free_heap_size()));
+            }
         }
 
         wifi_sta_list_t clients{};
-        const bool apBusy = running && esp_wifi_ap_get_sta_list(&clients) == ESP_OK && clients.num > 0;
+        const bool apBusy = running && apActive && esp_wifi_ap_get_sta_list(&clients) == ESP_OK && clients.num > 0;
         const bool forceTry = nowMs() < forceConnectUntilMs;
         if (apBusy && !forceTry && !self->gotIp_ && self->connecting_) {
             esp_wifi_disconnect();
@@ -562,6 +628,34 @@ void MonitorLink::wifiTask(void *arg) {
         }
 
         if (running && self->gotIp_) {
+            if (!sntpTriggered) {
+                sntpTriggered = true;
+                if (!sntpStartedOnce) {
+                    (void)esp_netif_sntp_start();
+                    sntpStartedOnce = true;
+                } else {
+                    esp_netif_sntp_deinit();
+                    esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+                    (void)esp_netif_sntp_init(&sntp);
+                }
+                sntpCheckAt = nowMs() + 5000;
+                ESP_LOGW(kTag, "Da kich hoat SNTP, free heap=%u",
+                         static_cast<unsigned>(esp_get_free_heap_size()));
+            }
+            if (sntpCheckAt > 0 && nowMs() >= sntpCheckAt) {
+                sntpCheckAt = 0;
+                ESP_LOGW(kTag, "Kiem tra gio: epoch=%lld heap=%u",
+                         static_cast<long long>(std::time(nullptr)),
+                         static_cast<unsigned>(esp_get_free_heap_size()));
+            }
+            // Neu dang bat AP nhung da vao WiFi nha va khong co dien thoai bam AP -> tat AP giai phong RAM
+            if (apActive && !apBusy && nowMs() - staStartedAt >= 15000) {
+                if (esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK) {
+                    apActive = false;
+                    ESP_LOGW(kTag, "Da tat AP de tiet kiem RAM, heap=%u",
+                             static_cast<unsigned>(esp_get_free_heap_size()));
+                }
+            }
             if (sock < 0) {
                 sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
                 if (sock >= 0) {
@@ -583,9 +677,13 @@ void MonitorLink::wifiTask(void *arg) {
                 if (n > 0) self->feed(self->udp_, '\n', false);
                 continue;
             }
-        } else if (sock >= 0) {
-            close(sock);
-            sock = -1;
+        } else {
+            sntpTriggered = false;
+            sntpCheckAt = 0;
+            if (sock >= 0) {
+                close(sock);
+                sock = -1;
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(500));
     }

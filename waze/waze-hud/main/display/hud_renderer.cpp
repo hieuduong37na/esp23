@@ -1169,9 +1169,29 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
                                 confirmSnap.holdPercent != previousConfirmHold_ ||
                                 confirmSnap.remainingSeconds != previousConfirmSeconds_;
 
+    const bool inStatusScreen = !state.connected || !state.hasProducerState;
+    bool idleChanged = false;
+    int64_t currentIdleMinute = INT64_MIN;
+    int64_t currentWeatherUs = 0;
+    char currentWifiIp[16]{};
+    if (inStatusScreen) {
+        const time_t sntpNow = std::time(nullptr);
+        if (sntpNow > 1700000000) {
+            currentIdleMinute = (static_cast<int64_t>(sntpNow) + 7 * 3600) / 60;
+        } else if (currentClockSecond != INT64_MIN) {
+            currentIdleMinute = currentClockSecond / 60;
+        }
+        currentWeatherUs = weather::snapshot().updatedUs;
+        MonitorLink::instance().wifiIp(currentWifiIp, sizeof(currentWifiIp));
+        idleChanged = firstFrame_ ||
+                      currentIdleMinute != idleRenderedMinute_ ||
+                      currentWeatherUs != idleRenderedWeatherUs_ ||
+                      state.signalStale != idleRenderedSignalStale_ ||
+                      std::strcmp(currentWifiIp, idleRenderedWifiIp_) != 0;
+    }
+
     const bool triggerFullRedraw = systemStatusClosed || statusChanged || configChanged ||
-                                   !state.connected || !state.hasProducerState ||
-                                   overspeedPhaseChanged || otaChanged || confirmChanged;
+                                   idleChanged || overspeedPhaseChanged || otaChanged || confirmChanged;
     if (triggerFullRedraw) {
 #if CONFIG_WAZE_HUD_DISPLAY_CYD_28
         renderRegion(layout::MainCluster, state, settings, systemStatus);
@@ -1185,7 +1205,7 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
         renderRegion(layout::Guidance, state, settings, systemStatus);
         renderRegion(layout::Street, state, settings, systemStatus);
         streetRendered = true;
-    } else {
+    } else if (!inStatusScreen) {
 #if CONFIG_WAZE_HUD_DISPLAY_CYD_28
         const bool mainClusterChanged = maneuverChanged(state, previous_) ||
                                        nextStreetMarqueeFrameChanged ||
@@ -1241,6 +1261,12 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
     previousOtaConfirming_ = confirmSnap.confirming;
     previousConfirmHold_ = confirmSnap.holdPercent;
     previousConfirmSeconds_ = confirmSnap.remainingSeconds;
+    if (inStatusScreen && triggerFullRedraw) {
+        idleRenderedMinute_ = currentIdleMinute;
+        idleRenderedWeatherUs_ = currentWeatherUs;
+        idleRenderedSignalStale_ = state.signalStale;
+        std::snprintf(idleRenderedWifiIp_, sizeof(idleRenderedWifiIp_), "%s", currentWifiIp);
+    }
     if (streetRendered) marqueeRenderedOffset_ = marqueeOffset_;
     if (maneuverRendered) nextStreetMarqueeRenderedOffset_ = nextStreetMarqueeOffset_;
     firstFrame_ = false;
@@ -1654,7 +1680,7 @@ void HudRenderer::renderStatus(Canvas &canvas, const Rect &region, const HudStat
     if (sntpNow > 1700000000) localNow = sntpNow + 7 * 3600;   // gio Viet Nam (UTC+7)
     else if (phoneMs != INT64_MIN) localNow = static_cast<time_t>(phoneMs / 1000);
 
-    if (!state.signalStale && localNow != 0) {
+    if (!state.connected && !state.signalStale && localNow != 0) {
         std::tm tmNow{};
         gmtime_r(&localNow, &tmNow);
         static const char *const kDays[] = {"Chủ nhật", "Thứ hai", "Thứ ba", "Thứ tư",
