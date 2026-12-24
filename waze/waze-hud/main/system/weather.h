@@ -1,6 +1,10 @@
 #pragma once
 // Vi tri + nhiet do cho man hinh cho (ip-api.com va open-meteo.com, qua HTTP)
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <strings.h>
+#include <sys/time.h>
 #include <cstring>
 #include <mutex>
 
@@ -44,10 +48,33 @@ inline void copyUtf8(char *dst, size_t size, const char *src) {
     dst[n] = 0;
 }
 
+// Du phong khi NTP (UDP 123) khong chay: lay gio tu header Date cua may chu HTTP
+inline esp_err_t onHttpEvent(esp_http_client_event_t *event) {
+    if (event->event_id != HTTP_EVENT_ON_HEADER || strcasecmp(event->header_key, "Date") != 0) return ESP_OK;
+    if (std::time(nullptr) > 1700000000) return ESP_OK;   // da co gio dung
+    int d = 0, y = 0, hh = 0, mm = 0, ss = 0;
+    char mon[4]{};
+    if (std::sscanf(event->header_value, "%*3s, %d %3s %d %d:%d:%d", &d, mon, &y, &hh, &mm, &ss) != 6) return ESP_OK;
+    const char *months = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    const char *found = std::strstr(months, mon);
+    if (found == nullptr || y < 2024) return ESP_OK;
+    const int m = static_cast<int>(found - months) / 3 + 1;
+    const int yy = y - (m <= 2 ? 1 : 0);   // doi ngay UTC sang so ngay tu 1970
+    const int yoe = yy % 400;
+    const int doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+    const int64_t days = static_cast<int64_t>(yy / 400) * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+    timeval tv{};
+    tv.tv_sec = static_cast<time_t>(days * 86400 + hh * 3600 + mm * 60 + ss);
+    settimeofday(&tv, nullptr);
+    ESP_LOGW("WEATHER", "Dat gio tu HTTP, epoch=%lld", static_cast<long long>(tv.tv_sec));
+    return ESP_OK;
+}
+
 inline cJSON *getJson(const char *url) {
     static char body[1024];
     esp_http_client_config_t config{};
     config.url = url;
+    config.event_handler = onHttpEvent;
     config.timeout_ms = 6000;
     config.buffer_size = 512;
     config.buffer_size_tx = 256;
@@ -166,6 +193,10 @@ inline void task(void *) {
 }
 
 inline void start() {
+    if (std::getenv("TZ") == nullptr) {   // gio Viet Nam
+        setenv("TZ", "ICT-7", 1);
+        tzset();
+    }
     static TaskHandle_t handle = nullptr;
     if (handle != nullptr) return;   // tranh tao 2 task dung chung bo dem body
     if (xTaskCreate(task, "weather", 5120, nullptr, 3, &handle) != pdPASS) {
