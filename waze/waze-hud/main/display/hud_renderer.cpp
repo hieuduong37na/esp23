@@ -994,6 +994,68 @@ static void renderMenu(Canvas &canvas, const Rect &region) {
     }
 }
 
+// Giao dien dan duong: thanh ETA, mui ten ben trai, bien gioi han o giua, toc do ben phai
+void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, const DeviceSettings &settings) {
+    const int ox = -region.x;
+    const int oy = -region.y;
+    canvas.clear(colors::Background);
+    char text[40];
+
+    if (state.eta[0] != 0) {
+        std::snprintf(text, sizeof(text), "ETA %s", state.eta.data());
+        canvas.fontText(8 + ox, 4 + oy, text, assets::kTextMedium, colors::White, 110, false);
+    }
+    if (state.navigationActive && state.remainingMinutes > 0) {
+        std::snprintf(text, sizeof(text), "%d min", state.remainingMinutes);
+        canvas.fontText(115 + ox, 4 + oy, text, assets::kTextMedium, colors::Amber, 90, true);
+    }
+    if (state.navigationActive && state.remainingKm > 0) {
+        std::snprintf(text, sizeof(text), "%.1f km", static_cast<double>(state.remainingKm));
+        canvas.fontText(212 + ox, 4 + oy, text, assets::kTextMedium, colors::White, 100, true);
+    }
+
+    if (state.navigationActive && state.maneuver != Maneuver::None) {
+        canvas.setTranslation(settings.offsetX + 20 + ox, settings.offsetY + 30 + oy);
+        drawManeuverIcon(canvas, state.maneuver, state.roundaboutExit, colors::White);
+        canvas.setTranslation(settings.offsetX, settings.offsetY);
+        formatDistance(state.maneuverDistanceM, text, sizeof(text));
+        canvas.fontText(4 + ox, 150 + oy, text, assets::kTextLarge, colors::White, 108, true);
+    }
+
+    // Canh bao gan nhat (camera...) phia tren bien gioi han
+    if (state.nearestAlert.kind != AlertKind::None) {
+        drawAlertIcon(canvas, 142 + ox, 52 + oy, 18, state.nearestAlert, false);
+        if (state.nearestAlert.distanceM >= 0) {
+            formatDistance(state.nearestAlert.distanceM, text, sizeof(text));
+            canvas.fontText(164 + ox, 43 + oy, text, assets::kTextMedium, colors::Amber, 90, false);
+        }
+    }
+
+    const int cy = 134 + oy;
+    canvas.fillCircle(164 + ox, cy, 48, colors::Red);
+    canvas.fillCircle(164 + ox, cy, 40, colors::Background);
+    const bool hasLimit = state.speedLimitKmh > 0;
+    const auto &limitFont = state.speedLimitKmh >= 100 ? assets::kNumberSpeedLimit3 : assets::kNumberSpeedLimit;
+    if (hasLimit) std::snprintf(text, sizeof(text), "%d", state.speedLimitKmh);
+    else std::snprintf(text, sizeof(text), "--");
+    canvas.fontText(124 + ox, cy - limitFont.lineHeight / 2, text, limitFont, colors::White, 80, true);
+
+    canvas.fillCircle(268 + ox, cy, 46, colors::rgb565(60, 140, 255));
+    canvas.fillCircle(268 + ox, cy, 40, colors::Background);
+    const auto &speedFont = state.speedKmh >= 100 ? assets::kNumberSpeedLimit3 : assets::kNumberSpeedLimit;
+    std::snprintf(text, sizeof(text), "%d", state.speedKmh);
+    canvas.fontText(228 + ox, cy - speedFont.lineHeight / 2 - 6, text, speedFont,
+                    state.overSpeed ? colors::Red : colors::White, 80, true);
+    canvas.fontText(228 + ox, cy + 20, "km/h", assets::kTextSmall, colors::White, 80, true);
+
+    if (state.signalStale) {
+        canvas.fontText(8 + ox, 208 + oy, "Mất kết nối, đang nối lại...", assets::kTextMedium, colors::Amber, 304, false);
+    } else {
+        const char *street = state.nextStreet[0] != 0 ? state.nextStreet.data() : state.currentStreet.data();
+        canvas.fontText(8 + ox, 208 + oy, street, assets::kTextMedium, colors::Cyan, 304, false);
+    }
+}
+
 void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
                          const SystemStatusSnapshot &systemStatus) {
     static unsigned menuDrawn = 0;
@@ -1247,7 +1309,18 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
                       std::strcmp(currentWifiIp, idleRenderedWifiIp_) != 0;
     }
 
-    const bool triggerFullRedraw = systemStatusClosed || statusChanged || configChanged ||
+    bool hudChanged = false;
+#if CONFIG_WAZE_HUD_DISPLAY_CYD_28
+    // Giao dien mot man hinh: co thay doi thi ve lai toan bo
+    hudChanged = !inStatusScreen &&
+                 (maneuverChanged(state, previous_) || alertsChanged(state, previous_) ||
+                  state.speedKmh != previous_.speedKmh || state.speedLimitKmh != previous_.speedLimitKmh ||
+                  state.overSpeed != previous_.overSpeed || state.signalStale != previous_.signalStale ||
+                  state.eta != previous_.eta || state.remainingMinutes != previous_.remainingMinutes ||
+                  state.remainingKm != previous_.remainingKm || state.nextStreet != previous_.nextStreet ||
+                  state.currentStreet != previous_.currentStreet);
+#endif
+    const bool triggerFullRedraw = hudChanged || systemStatusClosed || statusChanged || configChanged ||
                                    idleChanged || overspeedPhaseChanged || otaChanged || confirmChanged;
     if (triggerFullRedraw) {
 #if CONFIG_WAZE_HUD_DISPLAY_CYD_28
@@ -1370,14 +1443,14 @@ void HudRenderer::renderRegion(const Rect &region, const HudState &state,
         renderStatus(canvas, region, state, settings);
     }
 #if CONFIG_WAZE_HUD_DISPLAY_CYD_28
-    else if (sameRegion(region, layout::MainCluster)) renderMainCluster(canvas,state,settings);
+    else drawClassicHud(canvas, region, state, settings);
 #else
     else if (sameRegion(region, layout::Maneuver)) renderManeuver(canvas,state,settings);
     else if (sameRegion(region, layout::SpeedCluster)) renderSpeedCluster(canvas,state,settings);
-#endif
     else if (sameRegion(region, layout::Alerts)) renderAlerts(canvas,state,settings);
     else if (sameRegion(region, layout::Guidance)) renderGuidance(canvas,state,settings);
     else renderStreet(canvas,state,settings);
+#endif
 
     if (!otaSnap.active && !confirmSnap.confirming && !systemStatus.visible && state.connected && state.hasProducerState) {
         renderMainIndicators(canvas, region, systemStatus);
