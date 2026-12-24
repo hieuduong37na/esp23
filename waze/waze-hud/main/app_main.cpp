@@ -134,7 +134,7 @@ esp_err_t startBuzzer() {
     config.mode = GPIO_MODE_OUTPUT;
     ESP_RETURN_ON_ERROR(gpio_config(&config), kTag, "buzzer setup failed");
     gpio_set_level(static_cast<gpio_num_t>(personal::kBuzzerGpio), 0);
-    return xTaskCreate(buzzerTask, "buzzer", 3072, nullptr, 2, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+    return xTaskCreate(buzzerTask, "buzzer", 2048, nullptr, 2, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 void recordBootReason() {
@@ -395,7 +395,7 @@ extern "C" void app_main() {
         ESP_LOGW("APP", "Battery status unavailable: %s", esp_err_to_name(statusResult));
 
 #if !CONFIG_WAZE_HUD_HEADLESS_DIAGNOSTIC
-    const BaseType_t created = xTaskCreatePinnedToCore(uiTask, "hud_ui", 12288, nullptr, 5, nullptr,
+    const BaseType_t created = xTaskCreatePinnedToCore(uiTask, "hud_ui", 10240, nullptr, 5, nullptr,
                                                       CONFIG_WAZE_HUD_UI_TASK_CORE);
     ESP_ERROR_CHECK(created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 #else
@@ -419,7 +419,7 @@ extern "C" void app_main() {
 #if CONFIG_WAZE_HUD_DISPLAY_CYD_28 && !CONFIG_WAZE_HUD_BOARD_C3_ST7789
     ESP_ERROR_CHECK(startOverspeedLed());
 #endif
-    ESP_ERROR_CHECK(xTaskCreate(systemStatusTask, "hud_status", 3072, nullptr, 3, nullptr) == pdPASS
+    ESP_ERROR_CHECK(xTaskCreate(systemStatusTask, "hud_status", 2048, nullptr, 3, nullptr) == pdPASS
                         ? ESP_OK : ESP_ERR_NO_MEM);
 
 #if CONFIG_WAZE_HUD_MOCK_MODE

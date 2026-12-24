@@ -102,7 +102,8 @@ public class StatsService extends Service {
             if (!hudIp.isEmpty()) return InetAddress.getByName(hudIp);
             DhcpInfo d = wm.getDhcpInfo();
             if (d == null || d.ipAddress == 0) return null;
-            int bc = (d.ipAddress & d.netmask) | ~d.netmask;
+            int mask = d.netmask != 0 ? d.netmask : 0x00FFFFFF;
+            int bc = (d.ipAddress & mask) | ~mask;
             byte[] q = {(byte) bc, (byte) (bc >> 8), (byte) (bc >> 16), (byte) (bc >> 24)};
             return InetAddress.getByAddress(q);
         } catch (Exception e) {

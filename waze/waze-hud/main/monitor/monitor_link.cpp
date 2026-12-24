@@ -83,6 +83,17 @@ void setupApDhcp() {
     ESP_LOGW(kTag, "WIFI-AP DHCP: ip=%s start=%s up=%d", esp_err_to_name(ipErr),
              esp_err_to_name(dhcpErr), static_cast<int>(esp_netif_is_netif_up(apNet)));
 }
+
+void disableSoftAp() {
+    if (esp_netif_t *apNet = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF")) {
+        (void)esp_netif_dhcps_stop(apNet);
+    }
+    if (esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK) {
+        apActive = false;
+        ESP_LOGW(kTag, "Da tat AP de tiet kiem RAM, heap=%u",
+                 static_cast<unsigned>(esp_get_free_heap_size()));
+    }
+}
 }  // namespace
 
 // ---------------- Trang cai dat ----------------
@@ -129,18 +140,26 @@ struct WebHandlers {
     static esp_err_t status(httpd_req_t *req) {
         if (!allowed(req)) return ESP_OK;
         MonitorLink &self = link();
-        char ssid[128];
-        web::jsonAppend(ssid, sizeof(ssid), 0, self.ssid_);
+        char ssidRaw[33]{};
+        char ipRaw[16]{};
+        bool hasIp = false;
         int64_t last[kMonitorSlots];
         portENTER_CRITICAL(&lock);
+        std::snprintf(ssidRaw, sizeof(ssidRaw), "%s", self.ssid_);
+        hasIp = self.gotIp_;
+        if (hasIp) std::snprintf(ipRaw, sizeof(ipRaw), "%s", self.ip_);
         for (int i = 0; i < kMonitorSlots; ++i) last[i] = self.lastMs_[i];
         portEXIT_CRITICAL(&lock);
-        const auto fresh = [&](int i) { return (last[i] > 0 && nowMs() - last[i] < kFreshMs) ? 1 : 0; };
+
+        char ssidJson[128];
+        web::jsonAppend(ssidJson, sizeof(ssidJson), 0, ssidRaw);
+        const int64_t now = nowMs();
+        const auto fresh = [&](int i) { return (last[i] > 0 && now - last[i] < kFreshMs) ? 1 : 0; };
         char json[384];
         std::snprintf(json, sizeof(json),
                       "{\"sta\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"ap\":%s,\"f\":[%d,%d,%d],"
                       "\"heap\":%u,\"mode\":%d,\"src\":%d}",
-                      self.gotIp_ ? "true" : "false", ssid, self.gotIp_ ? self.ip_ : "",
+                      hasIp ? "true" : "false", ssidJson, ipRaw,
                       apActive ? "true" : "false", fresh(0), fresh(1), fresh(2),
                       static_cast<unsigned>(esp_get_free_heap_size()), self.mode_, self.source_);
         return sendText(req, "application/json", json);
@@ -233,8 +252,10 @@ struct WebHandlers {
             nvs_commit(nvs);
             nvs_close(nvs);
         }
+        portENTER_CRITICAL(&lock);
         self.ssid_[0] = 0;
         self.pass_[0] = 0;
+        portEXIT_CRITICAL(&lock);
         forceConnectUntilMs = 0;
         self.restartWifi_ = true;
         return result;
@@ -289,10 +310,10 @@ esp_err_t MonitorLink::init() {
     if (usb != ESP_OK && usb != ESP_ERR_INVALID_STATE)
         ESP_LOGW(kTag, "USB driver install failed: %s", esp_err_to_name(usb));
     else
-        xTaskCreate(usbTask, "monitor_usb", 3072, this, 2, nullptr);
+        xTaskCreate(usbTask, "monitor_usb", 2560, this, 2, nullptr);
 
     ESP_LOGW(kTag, "Monitor bat, free heap=%u", static_cast<unsigned>(esp_get_free_heap_size()));
-    return xTaskCreate(wifiTask, "monitor_wifi", 4096, this, 2, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+    return xTaskCreate(wifiTask, "monitor_wifi", 3584, this, 2, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 bool MonitorLink::initWifi() {
@@ -410,37 +431,56 @@ MonitorSnapshot MonitorLink::snapshot() {
 void MonitorLink::loadCredentials() {
     nvs_handle_t nvs;
     if (nvs_open("hudnet", NVS_READONLY, &nvs) != ESP_OK) return;
-    size_t size = sizeof(ssid_);
-    if (nvs_get_str(nvs, "ssid", ssid_, &size) != ESP_OK) ssid_[0] = 0;
-    size = sizeof(pass_);
-    if (nvs_get_str(nvs, "pass", pass_, &size) != ESP_OK) pass_[0] = 0;
-    uint8_t value = 0;
-    if (nvs_get_u8(nvs, "mode", &value) == ESP_OK) mode_ = value;
-    if (nvs_get_u8(nvs, "src", &value) == ESP_OK) source_ = value;
+    char ssidBuf[33]{};
+    char passBuf[65]{};
+    size_t size = sizeof(ssidBuf);
+    if (nvs_get_str(nvs, "ssid", ssidBuf, &size) != ESP_OK) ssidBuf[0] = 0;
+    size = sizeof(passBuf);
+    if (nvs_get_str(nvs, "pass", passBuf, &size) != ESP_OK) passBuf[0] = 0;
+    uint8_t modeVal = 0;
+    uint8_t srcVal = 0;
+    const bool hasMode = nvs_get_u8(nvs, "mode", &modeVal) == ESP_OK;
+    const bool hasSrc = nvs_get_u8(nvs, "src", &srcVal) == ESP_OK;
     nvs_close(nvs);
+
+    portENTER_CRITICAL(&lock);
+    std::snprintf(ssid_, sizeof(ssid_), "%s", ssidBuf);
+    std::snprintf(pass_, sizeof(pass_), "%s", passBuf);
+    portEXIT_CRITICAL(&lock);
+    if (hasMode) mode_ = std::clamp<int>(modeVal, 0, 2);
+    if (hasSrc) source_ = std::clamp<int>(srcVal, 0, 3);
 }
 
 void MonitorLink::setCredentials(const char *ssid, const char *pass) {
     if (std::strlen(ssid) == 0 || std::strlen(ssid) > 32 || std::strlen(pass) > 63) return;
-    const bool changed = std::strcmp(ssid, ssid_) != 0 || std::strcmp(pass, pass_) != 0;
+    bool changed = false;
+    portENTER_CRITICAL(&lock);
+    changed = std::strcmp(ssid, ssid_) != 0 || std::strcmp(pass, pass_) != 0;
     if (changed) {
         std::snprintf(ssid_, sizeof(ssid_), "%s", ssid);
         std::snprintf(pass_, sizeof(pass_), "%s", pass);
+    }
+    portEXIT_CRITICAL(&lock);
+
+    if (changed) {
         nvs_handle_t nvs;
         if (nvs_open("hudnet", NVS_READWRITE, &nvs) == ESP_OK) {
-            nvs_set_str(nvs, "ssid", ssid_);
-            nvs_set_str(nvs, "pass", pass_);
+            nvs_set_str(nvs, "ssid", ssid);
+            nvs_set_str(nvs, "pass", pass);
             nvs_commit(nvs);
             nvs_close(nvs);
         }
     }
     forceConnectUntilMs = nowMs() + kForceConnectWindowMs;
     restartWifi_ = true;
-    ESP_LOGW(kTag, "Ap dung WiFi nha: %s", ssid_);
+    ESP_LOGW(kTag, "Ap dung WiFi nha: %s", ssid);
 }
 
 void MonitorLink::wifiIp(char *out, size_t size) {
+    if (!out || size == 0) return;
+    portENTER_CRITICAL(&lock);
     std::snprintf(out, size, "%s", gotIp_ ? ip_ : "");
+    portEXIT_CRITICAL(&lock);
 }
 
 void MonitorLink::suspendWifi() {
@@ -449,7 +489,10 @@ void MonitorLink::suspendWifi() {
     (void)esp_wifi_disconnect();
     (void)esp_wifi_stop();
     apActive = false;
+    portENTER_CRITICAL(&lock);
     gotIp_ = false;
+    ip_[0] = 0;
+    portEXIT_CRITICAL(&lock);
     connecting_ = false;
 }
 
@@ -464,7 +507,10 @@ void MonitorLink::wifiEvent(void *arg, const char *base, int32_t id, void *data)
         } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
             const auto *info = static_cast<const wifi_event_sta_disconnected_t *>(data);
             ESP_LOGW(kTag, "WIFI nha ngat ket noi, reason=%d", static_cast<int>(info->reason));
+            portENTER_CRITICAL(&lock);
             self->gotIp_ = false;
+            self->ip_[0] = 0;
+            portEXIT_CRITICAL(&lock);
             self->connecting_ = false;
         }
     } else if (base == IP_EVENT) {
@@ -472,18 +518,22 @@ void MonitorLink::wifiEvent(void *arg, const char *base, int32_t id, void *data)
             ESP_LOGW(kTag, "WIFI-AP: da cap IP cho dien thoai");
         } else if (id == IP_EVENT_STA_GOT_IP) {
             const auto *event = static_cast<ip_event_got_ip_t *>(data);
-            std::snprintf(self->ip_, sizeof(self->ip_), IPSTR, IP2STR(&event->ip_info.ip));
+            char ipBuf[16]{};
+            std::snprintf(ipBuf, sizeof(ipBuf), IPSTR, IP2STR(&event->ip_info.ip));
             esp_netif_dns_info_t dns{};
             dns.ip.type = ESP_IPADDR_TYPE_V4;
             IP4_ADDR(&dns.ip.u_addr.ip4, 8, 8, 8, 8);
             const esp_err_t dnsErr = esp_netif_set_dns_info(event->esp_netif, ESP_NETIF_DNS_MAIN, &dns);
             IP4_ADDR(&dns.ip.u_addr.ip4, 1, 1, 1, 1);
             (void)esp_netif_set_dns_info(event->esp_netif, ESP_NETIF_DNS_BACKUP, &dns);
-            ESP_LOGW(kTag, "WIFI nha: ip=%s dns=%s heap=%u", self->ip_, esp_err_to_name(dnsErr),
-                     static_cast<unsigned>(esp_get_free_heap_size()));
-            forceConnectUntilMs = 0;
+            portENTER_CRITICAL(&lock);
+            std::snprintf(self->ip_, sizeof(self->ip_), "%s", ipBuf);
             self->gotIp_ = true;
+            portEXIT_CRITICAL(&lock);
+            forceConnectUntilMs = 0;
             self->connecting_ = false;
+            ESP_LOGW(kTag, "WIFI nha: ip=%s dns=%s heap=%u", ipBuf, esp_err_to_name(dnsErr),
+                     static_cast<unsigned>(esp_get_free_heap_size()));
         }
     }
 }
@@ -497,9 +547,19 @@ void MonitorLink::wifiTask(void *arg) {
     int sock = -1;
     int64_t nextTry = 0;
     int64_t staStartedAt = 0;
+    int64_t gotIpAt = 0;
     int64_t sntpCheckAt = 0;
     int64_t bleCooldownUntil = 0;
     char buffer[300];
+    char ssidCopy[33]{};
+    char passCopy[65]{};
+
+    auto snapshotCreds = [&]() {
+        portENTER_CRITICAL(&lock);
+        std::snprintf(ssidCopy, sizeof(ssidCopy), "%s", self->ssid_);
+        std::snprintf(passCopy, sizeof(passCopy), "%s", self->pass_);
+        portEXIT_CRITICAL(&lock);
+    };
 
     for (;;) {
         if (self->suspended_) {
@@ -510,6 +570,7 @@ void MonitorLink::wifiTask(void *arg) {
             continue;
         }
 
+        snapshotCreds();
         const bool live = self->hudLive();
         if (live) bleCooldownUntil = nowMs() + kBleCooldownMs;
         const bool want = !live && nowMs() >= bleCooldownUntil;
@@ -518,18 +579,22 @@ void MonitorLink::wifiTask(void *arg) {
             self->restartWifi_ = false;
             if (sock >= 0) { close(sock); sock = -1; }
             esp_wifi_disconnect();
+            portENTER_CRITICAL(&lock);
             self->gotIp_ = false;
+            self->ip_[0] = 0;
+            portEXIT_CRITICAL(&lock);
             self->connecting_ = false;
             sntpTriggered = false;
-            if (self->ssid_[0] == 0) {
+            gotIpAt = 0;
+            if (ssidCopy[0] == 0) {
                 esp_wifi_stop();
                 running = false;
                 apActive = false;
             } else {
                 wifi_config_t wc{};
-                fillStaConfig(wc, self->ssid_, self->pass_);
+                fillStaConfig(wc, ssidCopy, passCopy);
                 const esp_err_t staErr = esp_wifi_set_config(WIFI_IF_STA, &wc);
-                ESP_LOGW(kTag, "Cap nhat STA '%s': %s", self->ssid_, esp_err_to_name(staErr));
+                ESP_LOGW(kTag, "Cap nhat STA '%s': %s", ssidCopy, esp_err_to_name(staErr));
                 staStartedAt = nowMs();
                 nextTry = 0;
             }
@@ -550,9 +615,9 @@ void MonitorLink::wifiTask(void *arg) {
         }
 
         if (want && !running) {
-            const bool needAp = (self->ssid_[0] == 0);
+            const bool needAp = (ssidCopy[0] == 0);
             wifi_config_t wc{};
-            fillStaConfig(wc, self->ssid_, self->pass_);
+            fillStaConfig(wc, ssidCopy, passCopy);
             esp_err_t modeErr = ESP_OK;
             esp_err_t apErr = ESP_OK;
             if (needAp) {
@@ -580,6 +645,7 @@ void MonitorLink::wifiTask(void *arg) {
                 running = true;
                 self->connecting_ = false;
                 staStartedAt = nowMs();
+                gotIpAt = 0;
                 nextTry = 0;
             }
         } else if (!want && running) {
@@ -589,9 +655,13 @@ void MonitorLink::wifiTask(void *arg) {
             esp_wifi_stop();
             running = false;
             apActive = false;
+            portENTER_CRITICAL(&lock);
             self->gotIp_ = false;
+            self->ip_[0] = 0;
+            portEXIT_CRITICAL(&lock);
             self->connecting_ = false;
             sntpTriggered = false;
+            gotIpAt = 0;
         }
 
         // Neu da qua 25s khong vao duoc WiFi nha thi tu mo them AP WazeHUD-Setup de cau hinh
@@ -615,11 +685,11 @@ void MonitorLink::wifiTask(void *arg) {
             esp_wifi_disconnect();
             self->connecting_ = false;
         }
-        if (running && !wifiScanBusy && (!apBusy || forceTry) && self->ssid_[0] && !self->gotIp_ &&
+        if (running && !wifiScanBusy && (!apBusy || forceTry) && ssidCopy[0] && !self->gotIp_ &&
             !self->connecting_ && nowMs() >= nextTry) {
             self->connecting_ = true;
             nextTry = nowMs() + (forceTry ? 7000 : kRetryMs);
-            ESP_LOGW(kTag, "Dang noi WiFi nha '%s'...", self->ssid_);
+            ESP_LOGW(kTag, "Dang noi WiFi nha '%s'...", ssidCopy);
             const esp_err_t connErr = esp_wifi_connect();
             if (connErr != ESP_OK) {
                 ESP_LOGW(kTag, "esp_wifi_connect failed: %s", esp_err_to_name(connErr));
@@ -628,6 +698,7 @@ void MonitorLink::wifiTask(void *arg) {
         }
 
         if (running && self->gotIp_) {
+            if (gotIpAt == 0) gotIpAt = nowMs();
             if (!sntpTriggered) {
                 sntpTriggered = true;
                 if (!sntpStartedOnce) {
@@ -648,13 +719,9 @@ void MonitorLink::wifiTask(void *arg) {
                          static_cast<long long>(std::time(nullptr)),
                          static_cast<unsigned>(esp_get_free_heap_size()));
             }
-            // Neu dang bat AP nhung da vao WiFi nha va khong co dien thoai bam AP -> tat AP giai phong RAM
-            if (apActive && !apBusy && nowMs() - staStartedAt >= 15000) {
-                if (esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK) {
-                    apActive = false;
-                    ESP_LOGW(kTag, "Da tat AP de tiet kiem RAM, heap=%u",
-                             static_cast<unsigned>(esp_get_free_heap_size()));
-                }
+            // Sau khi vao WiFi nha 5s va dien thoai da roi AP -> tat AP + DHCP giai phong ~15KB RAM
+            if (apActive && !apBusy && nowMs() - gotIpAt >= 5000) {
+                disableSoftAp();
             }
             if (sock < 0) {
                 sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
@@ -680,6 +747,7 @@ void MonitorLink::wifiTask(void *arg) {
         } else {
             sntpTriggered = false;
             sntpCheckAt = 0;
+            gotIpAt = 0;
             if (sock >= 0) {
                 close(sock);
                 sock = -1;

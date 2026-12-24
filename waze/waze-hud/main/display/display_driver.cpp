@@ -76,7 +76,10 @@ constexpr gpio_num_t kWr = GPIO_NUM_8;
 constexpr gpio_num_t kRd = GPIO_NUM_9;
 constexpr int kDataPins[8] = {39, 40, 41, 42, 45, 46, 47, 48};
 #endif
-#if CONFIG_WAZE_HUD_DISPLAY_CYD_28 || CONFIG_WAZE_HUD_BOARD_C3_ST7789
+#if CONFIG_WAZE_HUD_BOARD_C3_ST7789
+// ESP32-C3 shares internal SRAM across BLE, Wi-Fi and LCD; 10 rows uses 6.4 KiB DMA buffer.
+constexpr int kTransferRows = 10;
+#elif CONFIG_WAZE_HUD_DISPLAY_CYD_28
 // SPI submission/wakeup overhead dominates tiny transfers on the classic
 // ESP32. Twenty rows keep the DMA buffer modest (12.8 KiB) while reducing a
 // full-screen pass from 60 synchronous transactions to 12.

@@ -39,7 +39,7 @@ inline cJSON *getJson(const char *url) {
     config.url = url;
     config.timeout_ms = 6000;
     config.buffer_size = 512;
-    config.buffer_size_tx = 512;
+    config.buffer_size_tx = 256;
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (client == nullptr) {
         ESP_LOGW("WEATHER", "http init fail, heap=%u", static_cast<unsigned>(esp_get_free_heap_size()));
@@ -121,7 +121,8 @@ inline bool update() {
             gData.night = cJSON_IsNumber(isDay) && isDay->valueint == 0;
             gData.updatedUs = esp_timer_get_time();
         }
-        ESP_LOGW("WEATHER", "Cap nhat OK: %s %dC code=%d", place, rounded, wmoCode);
+        ESP_LOGW("WEATHER", "Cap nhat OK: %s %dC code=%d heap=%u", place, rounded, wmoCode,
+                 static_cast<unsigned>(esp_get_free_heap_size()));
     } else {
         ESP_LOGW("WEATHER", "Khong lay duoc nhiet do tu open-meteo.com");
     }
@@ -137,7 +138,8 @@ inline void task(void *) {
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
         }
-        if (esp_get_free_heap_size() < 18000) {
+        // HTTP thuong (khong TLS) chi can ~5KB RAM tam, nguong 8192B an toan cho ESP32-C3
+        if (esp_get_free_heap_size() < 8192) {
             ESP_LOGW("WEATHER", "RAM thap (%u), doi 10s...",
                      static_cast<unsigned>(esp_get_free_heap_size()));
             vTaskDelay(pdMS_TO_TICKS(10000));
@@ -148,6 +150,6 @@ inline void task(void *) {
     }
 }
 
-inline void start() { (void)xTaskCreate(task, "weather", 4096, nullptr, 3, nullptr); }
+inline void start() { (void)xTaskCreate(task, "weather", 3584, nullptr, 3, nullptr); }
 
 }  // namespace waze_hud::weather

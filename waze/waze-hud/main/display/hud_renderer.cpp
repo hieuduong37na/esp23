@@ -121,6 +121,19 @@ const char *const kDaysOfWeek[] = {
     "CHỦ NHẬT", "THỨ HAI", "THỨ BA", "THỨ TƯ", "THỨ NĂM", "THỨ SÁU", "THỨ BẢY"
 };
 
+const char *const kDaysTitle[] = {
+    "Chủ nhật", "Thứ hai", "Thứ ba", "Thứ tư", "Thứ năm", "Thứ sáu", "Thứ bảy"
+};
+
+// Gio dia phuong cho man hinh cho: uu tien SNTP (UTC+7), du phong gio tu dien thoai
+time_t idleLocalTime(const HudState &state) {
+    const time_t sntpNow = std::time(nullptr);
+    if (sntpNow > 1700000000) return sntpNow + 7 * 3600;
+    const int64_t phoneMs = localClockMillis(state);
+    if (phoneMs != INT64_MIN) return static_cast<time_t>(phoneMs / 1000);
+    return 0;
+}
+
 // Che do dem: theo cai dat, hoac tu dong 17:30 -> 06:00
 bool isNightMode(const HudState &state, const DeviceSettings &settings) {
     bool isNight = false;
@@ -968,7 +981,7 @@ esp_err_t HudRenderer::init() {
 
 void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
                          const SystemStatusSnapshot &systemStatus) {
-    {
+    if (personal::kEnableMonitor) {
         // Che do giam sat: hien thong so may tinh / NAS khi khong co HUD tu dien thoai
         const MonitorSnapshot mon = MonitorLink::instance().snapshot();
         const auto otaNow = WifiOtaManager::instance().snapshot();
@@ -1108,8 +1121,13 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
     if (settings.fixedBrightness) {
         targetBrightness = settings.brightness;
     } else {
-        if (currentClockMinute != INT64_MIN) {
-            const int normalizedMinute = static_cast<int>((currentClockMinute % 1440 + 1440) % 1440);
+        int64_t brightnessMinute = currentClockMinute;
+        if (brightnessMinute == INT64_MIN) {
+            const time_t localIdle = idleLocalTime(state);
+            if (localIdle != 0) brightnessMinute = static_cast<int64_t>(localIdle) / 60;
+        }
+        if (brightnessMinute != INT64_MIN) {
+            const int normalizedMinute = static_cast<int>((brightnessMinute % 1440 + 1440) % 1440);
             targetBrightness = calculateTimeOfDayBrightness(normalizedMinute, 100);
         } else if (settings.theme == UiTheme::Night) {
             targetBrightness = 20;
@@ -1175,14 +1193,15 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
     int64_t currentWeatherUs = 0;
     char currentWifiIp[16]{};
     if (inStatusScreen) {
-        const time_t sntpNow = std::time(nullptr);
-        if (sntpNow > 1700000000) {
-            currentIdleMinute = (static_cast<int64_t>(sntpNow) + 7 * 3600) / 60;
-        } else if (currentClockSecond != INT64_MIN) {
-            currentIdleMinute = currentClockSecond / 60;
+        const time_t localIdle = idleLocalTime(state);
+        if (localIdle != 0) currentIdleMinute = static_cast<int64_t>(localIdle) / 60;
+        if (personal::kEnableMonitor) {
+            const weather::Data w = weather::snapshot();
+            const bool weatherFresh = w.updatedUs != 0 &&
+                                      esp_timer_get_time() - w.updatedUs < 3600LL * 1000000LL;
+            currentWeatherUs = weatherFresh ? w.updatedUs : 0;
+            MonitorLink::instance().wifiIp(currentWifiIp, sizeof(currentWifiIp));
         }
-        currentWeatherUs = weather::snapshot().updatedUs;
-        MonitorLink::instance().wifiIp(currentWifiIp, sizeof(currentWifiIp));
         idleChanged = firstFrame_ ||
                       currentIdleMinute != idleRenderedMinute_ ||
                       currentWeatherUs != idleRenderedWeatherUs_ ||
@@ -1673,35 +1692,29 @@ void HudRenderer::renderStatus(Canvas &canvas, const Rect &region, const HudStat
     canvas.line(cardX - region.x, cardY - region.y, cardX - region.x, cardY + cardH - region.y, colors::Muted);
     canvas.line(cardX + cardW - region.x, cardY - region.y, cardX + cardW - region.x, cardY + cardH - region.y, colors::Muted);
 
-    // Dong ho man hinh cho: uu tien gio SNTP (WiFi), neu chua co thi dung gio dien thoai da gui
-    const time_t sntpNow = std::time(nullptr);
-    const int64_t phoneMs = localClockMillis(state);
-    time_t localNow = 0;
-    if (sntpNow > 1700000000) localNow = sntpNow + 7 * 3600;   // gio Viet Nam (UTC+7)
-    else if (phoneMs != INT64_MIN) localNow = static_cast<time_t>(phoneMs / 1000);
+    const time_t localNow = idleLocalTime(state);
 
     if (!state.connected && !state.signalStale && localNow != 0) {
         std::tm tmNow{};
         gmtime_r(&localNow, &tmNow);
-        static const char *const kDays[] = {"Chủ nhật", "Thứ hai", "Thứ ba", "Thứ tư",
-                                            "Thứ năm", "Thứ sáu", "Thứ bảy"};
+        const char *dayLabel = (tmNow.tm_wday >= 0 && tmNow.tm_wday <= 6) ? kDaysTitle[tmNow.tm_wday] : "";
         char timeText[8];
         std::snprintf(timeText, sizeof(timeText), "%02d:%02d", tmNow.tm_hour, tmNow.tm_min);
         char dateText[48];
-        std::snprintf(dateText, sizeof(dateText), "%s, %02d/%02d/%04d", kDays[tmNow.tm_wday],
+        std::snprintf(dateText, sizeof(dateText), "%s, %02d/%02d/%04d", dayLabel,
                       tmNow.tm_mday, tmNow.tm_mon + 1, tmNow.tm_year + 1900);
-        canvas.fontTextScaled(cardX - region.x, cardY + 6 - region.y, timeText, assets::kTextLarge, colors::Cyan, 3.0f, cardW, true);
-        canvas.fontText(cardX - region.x, cardY + 92 - region.y, dateText, assets::kTextMedium, colors::White, cardW, true);
+        canvas.fontTextScaled(cardX - region.x, cardY + 4 - region.y, timeText, assets::kTextLarge, colors::Cyan, 2.7f, cardW, true);
+        canvas.fontText(cardX - region.x, cardY + 90 - region.y, dateText, assets::kTextMedium, colors::White, cardW, true);
 
-        const weather::Data w = weather::snapshot();
+        const weather::Data w = personal::kEnableMonitor ? weather::snapshot() : weather::Data{};
         if (w.updatedUs != 0 && esp_timer_get_time() - w.updatedUs < 3600LL * 1000000LL) {
             char weatherText[64];
             std::snprintf(weatherText, sizeof(weatherText), "%s  |  %d độ C", w.place, w.temperature);
-            canvas.fontText(cardX + 40 - region.x, cardY + 120 - region.y, weatherText, assets::kTextMedium, colors::Amber, cardW - 40, true);
+            canvas.fontText(cardX + 40 - region.x, cardY + 118 - region.y, weatherText, assets::kTextMedium, colors::Amber, cardW - 40, true);
 
             // Bieu tuong: troi quang = mat troi/trang, co may = may, mua = may + giot nuoc
             const int ix = cardX + 24 - region.x;
-            const int iy = cardY + 128 - region.y;
+            const int iy = cardY + 126 - region.y;
             const bool clear = w.code <= 1;
             const bool rain = w.code >= 51;
             if (w.code <= 2) {   // mat troi hoac trang (kem may neu ma = 2)
@@ -1760,16 +1773,22 @@ void HudRenderer::renderStatus(Canvas &canvas, const Rect &region, const HudStat
         canvas.fontText(cardX + 38 - region.x, cardY + 106 - region.y, step3, assets::kTextSmall, colors::White, cardW - 46, false);
     }
 
-    // Footer: WiFi, mat khau va dia chi IP
-    char wifiIp[16];
-    MonitorLink::instance().wifiIp(wifiIp, sizeof(wifiIp));
-    char wifiLine[96];
-    std::snprintf(wifiLine, sizeof(wifiLine), "WiFi: %s  |  MK: %s", personal::kWifiName,
-                  personal::kWifiPass[0] ? personal::kWifiPass : "--");
-    char ipLine[48];
-    std::snprintf(ipLine, sizeof(ipLine), "Web: http://%s", wifiIp[0] ? wifiIp : "192.168.4.1");
-    canvas.fontText(0 - region.x, 198 - region.y, wifiLine, assets::kTextSmall, colors::Cyan, layout::Width, true);
-    canvas.fontText(0 - region.x, 218 - region.y, ipLine, assets::kTextSmall, colors::Amber, layout::Width, true);
+    // Footer: WiFi, mat khau va dia chi IP (chi hien khi bat che do giam sat WiFi)
+    if (personal::kEnableMonitor) {
+        char wifiIp[16]{};
+        MonitorLink::instance().wifiIp(wifiIp, sizeof(wifiIp));
+        char wifiLine[96];
+        std::snprintf(wifiLine, sizeof(wifiLine), "WiFi: %s  |  MK: %s", personal::kWifiName,
+                      personal::kWifiPass[0] ? personal::kWifiPass : "--");
+        char ipLine[48];
+        std::snprintf(ipLine, sizeof(ipLine), "Web: http://%s", wifiIp[0] ? wifiIp : "192.168.4.1");
+        canvas.fontText(0 - region.x, 198 - region.y, wifiLine, assets::kTextSmall, colors::Cyan, layout::Width, true);
+        canvas.fontText(0 - region.x, 218 - region.y, ipLine, assets::kTextSmall, colors::Amber, layout::Width, true);
+    } else {
+        const char *subhint = kIsUsb ? "Baudrate: 115200 bps | Cấp quyền USB" : "Tên thiết bị BLE: WazeHUD";
+        canvas.fontText(0 - region.x, 198 - region.y, subhint, assets::kTextSmall, colors::Cyan, layout::Width, true);
+        canvas.fontText(0 - region.x, 218 - region.y, personal::kSlogan, assets::kTextSmall, colors::Muted, layout::Width, true);
+    }
 }
 
 #if CONFIG_WAZE_HUD_DISPLAY_CYD_28
