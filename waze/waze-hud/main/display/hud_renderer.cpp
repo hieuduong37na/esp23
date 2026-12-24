@@ -605,28 +605,30 @@ void drawManeuverIcon(Canvas &canvas, Maneuver maneuver, int exit, uint16_t colo
     const int roundaboutCenterY = mainY(65);
     const int junctionY = mainY(69);
 #endif
-    const int thick = 5;
+    const int thick = 9;
     if (maneuver == Maneuver::None) return;
     if (const assets::AlphaMask *asset = maneuverAsset(maneuver)) {
-        canvas.alphaMask(assetX, maneuverAssetY, *asset, color);
+        for (int dy = -2; dy <= 2; dy += 2)   // to dam net
+            for (int dx = -2; dx <= 2; dx += 2)
+                canvas.alphaMask(assetX + dx, maneuverAssetY + dy, *asset, color);
         if (isRoundaboutManeuver(maneuver) && exit > 0) {
             drawRoundaboutExit(canvas,exit,color);
         }
         return;
     }
     if (maneuver == Maneuver::Arrive) {
-        canvas.line(cx - 18, top + 7, cx - 18, bottom - 3, color, 3);
+        canvas.line(cx - 18, top + 7, cx - 18, bottom - 3, color, 6);
         canvas.fillRect(cx - 15, top + 8, 28, 18, color);
         canvas.fillRect(cx - 10, top + 13, 5, 5, colors::Background);
         canvas.fillRect(cx, top + 13, 5, 5, colors::Background);
         return;
     }
     if (isRoundaboutManeuver(maneuver)) {
-        canvas.circle(cx, roundaboutCenterY, 20, color, 4);
+        canvas.circle(cx, roundaboutCenterY, 20, color, 7);
         canvas.line(cx, bottom, cx, roundaboutCenterY + 18, color, thick);
         if (maneuver == Maneuver::RoundaboutStraight) {
             canvas.line(cx, roundaboutCenterY - 20, cx, top, color, thick);
-            arrowHead(canvas, cx, top, 0, -1, color, 3);
+            arrowHead(canvas, cx, top, 0, -1, color, 6);
             drawRoundaboutExit(canvas,exit,color);
             return;
         }
@@ -634,14 +636,14 @@ void drawManeuverIcon(Canvas &canvas, Maneuver maneuver, int exit, uint16_t colo
             const int endX = cx - 27;
             canvas.line(cx - 19, roundaboutCenterY, endX, roundaboutCenterY, color, thick);
             canvas.line(endX, roundaboutCenterY, endX, roundaboutCenterY + 13, color, thick);
-            arrowHead(canvas, endX, roundaboutCenterY + 13, 0, 1, color, 3);
+            arrowHead(canvas, endX, roundaboutCenterY + 13, 0, 1, color, 6);
             drawRoundaboutExit(canvas,exit,color);
             return;
         }
         const bool left = maneuver == Maneuver::RoundaboutLeft;
         const int endX = left ? cx - 27 : cx + 27;
         canvas.line(left ? cx - 19 : cx + 19, roundaboutCenterY, endX, roundaboutCenterY, color, thick);
-        arrowHead(canvas, endX, roundaboutCenterY, left ? -1 : 1, 0, color, 3);
+        arrowHead(canvas, endX, roundaboutCenterY, left ? -1 : 1, 0, color, 6);
         drawRoundaboutExit(canvas,exit,color);
         return;
     }
@@ -652,7 +654,7 @@ void drawManeuverIcon(Canvas &canvas, Maneuver maneuver, int exit, uint16_t colo
         canvas.line(cx, top + 17, cx + side * 16, top + 5, color, thick);
         canvas.line(cx + side * 16, top + 5, cx + side * 27, top + 17, color, thick);
         canvas.line(cx + side * 27, top + 17, cx + side * 27, top + 30, color, thick);
-        arrowHead(canvas, cx + side * 27, top + 30, 0, 1, color, 3);
+        arrowHead(canvas, cx + side * 27, top + 30, 0, 1, color, 6);
         return;
     }
 
@@ -668,7 +670,7 @@ void drawManeuverIcon(Canvas &canvas, Maneuver maneuver, int exit, uint16_t colo
     }
     canvas.line(cx, bottom, cx, junctionY, color, thick);
     canvas.line(cx, junctionY, endX, endY, color, thick);
-    arrowHead(canvas, endX, endY, endX - cx, endY - junctionY, color, 3);
+    arrowHead(canvas, endX, endY, endX - cx, endY - junctionY, color, 6);
 }
 
 const assets::ColorBitmap *alertAsset(AlertKind kind, bool dominant) {
@@ -997,6 +999,8 @@ static void renderMenu(Canvas &canvas, const Rect &region) {
     }
 }
 
+int gAlertPage = 0;   // trang canh bao dang hien (3 canh bao moi trang)
+
 // Giao dien dan duong theo mau: toa do = anh mau 1280x960 chia 4
 void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, const DeviceSettings &settings,
                     int nextStreetOffset, int streetOffset, bool flashOn) {
@@ -1034,100 +1038,72 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     };
 
     canvas.clear(dark);
-    box(0, 0, 196, 142, panel);
-
-    // 1. Ten duong tiep theo (chay chu neu dai)
+    constexpr int bottomY = 206;
+    const uint16_t line = colors::rgb565(60, 66, 82);
+    const bool over = firmwareOverspeed(state, settings) || state.overSpeed;
+    const int speed = std::max(0, static_cast<int>(state.speedKmh));
     const bool navigating = state.navigationActive && state.maneuver != Maneuver::None;
-    if (state.nextStreet[0] != 0) {
-        const int width = canvas.fontTextWidth(state.nextStreet.data(), assets::kTextMedium);
-        const int x = width <= 186 ? (196 - width) / 2 : 5 - nextStreetOffset;
-        canvas.fontText(x + ox, 2 + oy, state.nextStreet.data(), assets::kTextMedium, colors::White, -1, false);
-    }
 
-    // 2. Mui ten re + khoang cach
+    // Ten duong tiep theo (cot trai, ve truoc de phan ben phai che chu chay du)
+    if (navigating && state.nextStreet[0] != 0) {
+        const int width = canvas.fontTextWidth(state.nextStreet.data(), assets::kTextMedium);
+        const int x = width <= 146 ? (156 - width) / 2 : 5 - nextStreetOffset;
+        canvas.fontText(x + ox, 162 + oy, state.nextStreet.data(), assets::kTextMedium, cyan, -1, false);
+    }
+    box(156, 64, 164, bottomY - 64, dark);
+
+    // Hang tren: moi canh bao cua app (camera, CSGT, tram thu phi, nguy hiem...)
+    AlertState alerts[8];
+    const int count = collectSortedAlerts(state, alerts, 8);
+    const int pages = std::max(1, (count + 2) / 3);
+    const int page = gAlertPage % pages;
+    for (int slot = 0; slot < 3 && page * 3 + slot < count; ++slot) {
+        const AlertState &a = alerts[page * 3 + slot];
+        const int x = slot * 106;
+        if (a.kind == AlertKind::SpeedDrop && a.valueKmh > 0)
+            sign(x + 23, 30, 20, 4, red, a.valueKmh, colors::Black, 0.6F);
+        else
+            drawAlertIcon(canvas, x + 23 + ox, 30 + oy, 19, a, true);
+        formatDistance(a.distanceM, text, sizeof(text));
+        const auto &font = canvas.fontTextWidth(text, assets::kTextLarge) <= 61 ? assets::kTextLarge
+                                                                                : assets::kTextMedium;
+        canvas.fontText(x + 46 + ox, 30 - font.lineHeight / 2 + oy, text, font,
+                        alertDistanceColor(a.distanceM, colors::White), 61, false);
+    }
+    if (count == 0) label(160, 30, 300, "Không có cảnh báo", assets::kTextMedium, colors::Muted);
+    for (int i = 0; pages > 1 && i < pages; ++i)   // cham chi trang
+        box(160 - pages * 5 + i * 10, 55, 6, 3, i == page ? colors::White : line);
+    box(8, 62, 304, 2, line);
+    box(156, 74, 2, bottomY - 84, line);
+
+    // Cot trai: mui ten + khoang cach, hoac gio khi khong dan duong
     if (navigating) {
-        canvas.setTranslation(settings.offsetX + ox, settings.offsetY + oy);
+        canvas.setTranslation(settings.offsetX + 2 + ox, settings.offsetY + 37 + oy);
         drawManeuverIcon(canvas, state.maneuver, state.roundaboutExit, colors::White);
         canvas.setTranslation(settings.offsetX, settings.offsetY);
-        distanceText(state.maneuverDistanceM, " ", text, sizeof(text));
-        label(36, 112, 72, text, assets::kTextLarge, colors::White);
-    }
-
-    // 3. Bien gioi han toc do
-    sign(134, 81, 56, 6, red, state.speedLimitKmh > 0 ? state.speedLimitKmh : -1, colors::Black, 1.2F);
-
-    // 4. Dong ho
-    const int64_t clockMs = localClockMillis(state);
-    if (clockMs != INT64_MIN) {
-        const int minute = static_cast<int>((clockMs / 60000LL) % 1440LL);
-        std::snprintf(text, sizeof(text), "%02d:%02d", minute / 60, minute % 60);
-        label(258, 11, 110, text, assets::kTextLarge, colors::White);
-    }
-
-    // 5. Canh bao: bien ha toc do len goc phai, canh bao khac xuong dai giua
-    AlertState alerts[8];
-    const uint8_t count = collectSortedAlerts(state, alerts, 8);
-    int drop = -1, main = -1;
-    for (int i = 0; i < count; ++i) {
-        if (drop < 0 && alerts[i].kind == AlertKind::SpeedDrop && alerts[i].valueKmh > 0) drop = i;
-        else if (main < 0) main = i;
-    }
-    int corner = drop;
-    if (corner < 0) {   // khong co ha toc do: hien canh bao thu hai
-        for (int i = 0; i < count; ++i)
-            if (i != main) { corner = i; break; }
-    }
-    if (corner >= 0) {
-        const AlertState &a = alerts[corner];
-        if (a.kind == AlertKind::SpeedDrop && a.valueKmh > 0) sign(226, 42, 19, 3, red, a.valueKmh, colors::Black, 0.6F);
-        else drawAlertIcon(canvas, 226 + ox, 42 + oy, 17, a, true);
-        distanceText(a.distanceM, "", text, sizeof(text));
-        label(277, 42, 72, text, assets::kTextLarge, colors::White);
-    }
-
-    // 6. Toc do hien tai (vong xanh, qua toc do thi do nhap nhay)
-    const bool over = firmwareOverspeed(state, settings) || state.overSpeed;
-    sign(258, 102, 39, 4, over && flashOn ? red : blue, std::max(0, static_cast<int>(state.speedKmh)),
-         over ? red : colors::Black, 0.95F);
-
-    // 7. Dai giua: lan duong > canh bao > quang duong con lai
-    const uint8_t lanes = std::min<uint8_t>(state.laneCount, kMaxLanes);
-    const int bottomY = lanes > 0 ? 218 : 191;
-    if (lanes > 0) {
-        box(0, 145, 320, 70, panel);
-        const int visible = std::min<int>(lanes, 8);
-        int first = 0;
-        for (int i = 0; i < lanes; ++i)
-            if (state.lanes[i].selectedMask != 0) {
-                first = std::clamp(i - visible / 2, 0, lanes - visible);
-                break;
-            }
-        const int spacing = std::min(55, 308 / visible);
-        const int startX = (320 - spacing * visible) / 2 + spacing / 2;
-        canvas.setTranslation(settings.offsetX + ox, settings.offsetY + 145 + oy);
-        for (int i = 0; i < visible; ++i)
-            drawGuidanceLane(canvas, startX + i * spacing, spacing, state.lanes[first + i], colors::White);
-        canvas.setTranslation(settings.offsetX, settings.offsetY);
+        formatDistance(state.maneuverDistanceM, text, sizeof(text));
+        const auto &font = canvas.fontTextWidth(text, assets::kTextLarge) <= 86 ? assets::kTextLarge
+                                                                                : assets::kTextMedium;
+        label(111, 112, 86, text, font, colors::White);
     } else {
-        box(0, 145, 320, 43, panel);
-        if (main >= 0) {
-            const AlertState &a = alerts[main];
-            drawAlertIcon(canvas, 40 + ox, 166 + oy, 17, a, true);
-            if (a.kind == AlertKind::TrafficJam)
-                std::snprintf(text, sizeof(text), "%s - %s", alertKindLabel(a.kind),
-                              trafficSeverityLabel(a.trafficSeverity));
-            else std::snprintf(text, sizeof(text), "%s", alertKindLabel(a.kind));
-            label(192, 156, 250, text, assets::kTextMedium, colors::White);
-            distanceText(a.distanceM, "", text, sizeof(text));
-            label(150, 176, 120, text, assets::kTextLarge, alertDistanceColor(a.distanceM, cyan));
-        } else if (state.navigationActive && state.remainingKm > 0) {
-            std::snprintf(text, sizeof(text), "Còn %.1f km - %d ph", static_cast<double>(state.remainingKm),
-                          static_cast<int>(state.remainingMinutes));
-            label(160, 166, 300, text, assets::kTextMedium, colors::White);
-        } else {
-            label(160, 166, 300, "Tập trung lái xe an toàn!", assets::kTextMedium, green);
+        const int64_t clockMs = localClockMillis(state);
+        if (clockMs != INT64_MIN) {
+            const int minute = static_cast<int>((clockMs / 60000LL) % 1440LL);
+            std::snprintf(text, sizeof(text), "%02d:%02d", minute / 60, minute % 60);
+            label(78, 130, 150, text, assets::kTextLarge, colors::White);
         }
     }
+
+    // Cot phai: bien gioi han + huy hieu xanh, toc do xe
+    sign(206, 126, 44, 8, red, state.speedLimitKmh > 0 ? state.speedLimitKmh : -1, colors::Black, 0.95F);
+    canvas.fillCircle(236 + ox, 160 + oy, 17, blue);
+    std::snprintf(text, sizeof(text), "%d", speed);
+    label(236, 160, 34, text, assets::kTextMedium, colors::White);
+    const float speedScale = speed >= 100 ? 0.75F : 1.1F;
+    const int h = static_cast<int>(assets::kNumberSpeedLimit.lineHeight * speedScale);
+    canvas.fontTextScaled(252 + ox, 116 - h / 2 + oy, text, assets::kNumberSpeedLimit,
+                          over && flashOn ? red : colors::White, speedScale, 68, true);
+    label(286, 158, 68, "km/h", assets::kTextMedium, over ? red : colors::Muted);
 
     // 8. Thanh day: duong hien tai + ETA
     box(0, bottomY, 320, 240 - bottomY, panel);
@@ -1266,7 +1242,7 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
     const bool marqueeFrameChanged = marqueeActive_ && marqueeOffset_ != marqueeRenderedOffset_;
 #if CONFIG_WAZE_HUD_DISPLAY_CYD_28
     const bool nextStreetChanged = firstFrame_ || !sameText(state.nextStreet, previous_.nextStreet);
-    constexpr int availableNextStreetWidth = 186;
+    constexpr int availableNextStreetWidth = 146;
     const int nextStreetWidth = state.nextStreet[0] != 0
         ? metrics.fontTextWidth(state.nextStreet.data(), assets::kTextMedium) : 0;
     const bool shouldNextStreetMarquee = state.connected && state.hasProducerState &&
@@ -1438,6 +1414,11 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
                   state.currentStreet != previous_.currentStreet ||
                   guidanceChanged(state, previous_) || currentClockMinute != renderedClockMinute_);
 #endif
+    AlertState pageAlerts[8];
+    const int alertPages = std::max(1, (collectSortedAlerts(state, pageAlerts, 8) + 2) / 3);
+    const int alertPage = static_cast<int>((nowMs / 3000ULL) % alertPages);
+    if (!inStatusScreen && alertPage != gAlertPage) hudChanged = true;
+    gAlertPage = alertPage;
     const bool triggerFullRedraw = hudChanged || systemStatusClosed || statusChanged || configChanged ||
                                    idleChanged || overspeedPhaseChanged || otaChanged || confirmChanged;
     if (triggerFullRedraw) {
@@ -1455,14 +1436,16 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
         streetRendered = true;
     } else if (!inStatusScreen) {
 #if CONFIG_WAZE_HUD_DISPLAY_CYD_28
+        constexpr int bottomLineY = 206;
         // Du lieu doi da ve lai toan bo o tren; o day chi con chu chay
         if (nextStreetMarqueeFrameChanged) {
-            renderRegion(layout::MainCluster, state, settings, systemStatus);
+            for (const Rect &r : {layout::MainCluster, layout::Alerts, layout::Guidance, layout::Street})
+                if (r.y < 188 && r.y + r.height > 160) renderRegion(r, state, settings, systemStatus);
             maneuverRendered = true;
         }
         if (marqueeFrameChanged) {
             for (const Rect &r : {layout::MainCluster, layout::Alerts, layout::Guidance, layout::Street})
-                if (r.y + r.height > 191) renderRegion(r, state, settings, systemStatus);
+                if (r.y + r.height > bottomLineY) renderRegion(r, state, settings, systemStatus);
             streetRendered = true;
         }
 #else
