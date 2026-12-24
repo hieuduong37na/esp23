@@ -159,9 +159,9 @@ struct WebHandlers {
         bool hasIp = false;
         int64_t last[kMonitorSlots];
         portENTER_CRITICAL(&lock);
-        std::snprintf(ssidRaw, sizeof(ssidRaw), "%s", self.ssid_);
+        std::snprintf(ssidRaw, sizeof(ssidRaw), "%.32s", self.ssid_);
         hasIp = self.gotIp_;
-        if (hasIp) std::snprintf(ipRaw, sizeof(ipRaw), "%s", self.ip_);
+        if (hasIp) std::snprintf(ipRaw, sizeof(ipRaw), "%.15s", self.ip_);
         for (int i = 0; i < kMonitorSlots; ++i) last[i] = self.lastMs_[i];
         portEXIT_CRITICAL(&lock);
 
@@ -528,7 +528,7 @@ void MonitorLink::wifiEvent(void *arg, const char *base, int32_t id, void *data)
             self->connecting_ = false;
         }
     } else if (base == IP_EVENT) {
-        if (id == IP_EVENT_AP_STAIPASSIGNED) {
+        if (id == IP_EVENT_ASSIGNED_IP_TO_CLIENT) {
             ESP_LOGW(kTag, "WIFI-AP: da cap IP cho dien thoai");
         } else if (id == IP_EVENT_STA_GOT_IP) {
             const auto *event = static_cast<ip_event_got_ip_t *>(data);
