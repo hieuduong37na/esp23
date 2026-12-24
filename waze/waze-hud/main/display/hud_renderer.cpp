@@ -999,7 +999,7 @@ static void renderMenu(Canvas &canvas, const Rect &region) {
     }
 }
 
-int gAlertPage = 0;   // trang canh bao dang hien (3 canh bao moi trang)
+int gAlertPage = 0;   // trang canh bao dang hien (2 canh bao moi trang)
 
 // Giao dien dan duong theo mau: toa do = anh mau 1280x960 chia 4
 void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, const DeviceSettings &settings,
@@ -1055,20 +1055,18 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     // Hang tren: moi canh bao cua app (camera, CSGT, tram thu phi, nguy hiem...)
     AlertState alerts[8];
     const int count = collectSortedAlerts(state, alerts, 8);
-    const int pages = std::max(1, (count + 2) / 3);
+    const int pages = std::max(1, (count + 1) / 2);   // 2 canh bao moi trang de chu khong bi cat
     const int page = gAlertPage % pages;
-    for (int slot = 0; slot < 3 && page * 3 + slot < count; ++slot) {
-        const AlertState &a = alerts[page * 3 + slot];
-        const int x = slot * 106;
+    for (int slot = 0; slot < 2 && page * 2 + slot < count; ++slot) {
+        const AlertState &a = alerts[page * 2 + slot];
+        const int x = slot * 160 + 8;
         if (a.kind == AlertKind::SpeedDrop && a.valueKmh > 0)
-            sign(x + 23, 30, 20, 4, red, a.valueKmh, colors::Black, 0.6F);
+            sign(x + 23, 30, 22, 4, red, a.valueKmh, colors::Black, 0.65F);
         else
-            drawAlertIcon(canvas, x + 23 + ox, 30 + oy, 19, a, true);
+            drawAlertIcon(canvas, x + 23 + ox, 30 + oy, 21, a, true);
         formatDistance(a.distanceM, text, sizeof(text));
-        const auto &font = canvas.fontTextWidth(text, assets::kTextLarge) <= 61 ? assets::kTextLarge
-                                                                                : assets::kTextMedium;
-        canvas.fontText(x + 46 + ox, 30 - font.lineHeight / 2 + oy, text, font,
-                        alertDistanceColor(a.distanceM, colors::White), 61, false);
+        canvas.fontText(x + 52 + ox, 30 - assets::kTextLarge.lineHeight / 2 + oy, text, assets::kTextLarge,
+                        alertDistanceColor(a.distanceM, colors::White), -1, false);
     }
     if (count == 0) label(160, 30, 300, "Không có cảnh báo", assets::kTextMedium, colors::Muted);
     for (int i = 0; pages > 1 && i < pages; ++i)   // cham chi trang
@@ -1095,15 +1093,16 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     }
 
     // Cot phai: bien gioi han + huy hieu xanh, toc do xe
-    sign(206, 126, 44, 8, red, state.speedLimitKmh > 0 ? state.speedLimitKmh : -1, colors::Black, 0.95F);
-    canvas.fillCircle(236 + ox, 160 + oy, 17, blue);
+    sign(208, 126, 48, 8, red, state.speedLimitKmh > 0 ? state.speedLimitKmh : -1, colors::Black, 1.1F);
+    canvas.fillCircle(240 + ox, 166 + oy, 17, blue);
     std::snprintf(text, sizeof(text), "%d", speed);
-    label(236, 160, 34, text, assets::kTextMedium, colors::White);
-    const float speedScale = speed >= 100 ? 0.75F : 1.1F;
+    label(240, 166, 34, text, assets::kTextMedium, colors::White);
+    // to nhat co the trong cot 64 px (toi da 1.35 lan)
+    const float speedScale = std::min(1.35F, 64.0F / std::max(1, canvas.fontTextWidth(text, assets::kNumberSpeedLimit)));
     const int h = static_cast<int>(assets::kNumberSpeedLimit.lineHeight * speedScale);
-    canvas.fontTextScaled(252 + ox, 116 - h / 2 + oy, text, assets::kNumberSpeedLimit,
-                          over && flashOn ? red : colors::White, speedScale, 68, true);
-    label(286, 158, 68, "km/h", assets::kTextMedium, over ? red : colors::Muted);
+    canvas.fontTextScaled(256 + ox, 116 - h / 2 + oy, text, assets::kNumberSpeedLimit,
+                          over && flashOn ? red : colors::White, speedScale, 64, true);
+    label(288, 166, 64, "km/h", assets::kTextMedium, over ? red : colors::Muted);
 
     // 8. Thanh day: duong hien tai + ETA
     box(0, bottomY, 320, 240 - bottomY, panel);
@@ -1415,7 +1414,7 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
                   guidanceChanged(state, previous_) || currentClockMinute != renderedClockMinute_);
 #endif
     AlertState pageAlerts[8];
-    const int alertPages = std::max(1, (collectSortedAlerts(state, pageAlerts, 8) + 2) / 3);
+    const int alertPages = std::max(1, (collectSortedAlerts(state, pageAlerts, 8) + 1) / 2);
     const int alertPage = static_cast<int>((nowMs / 3000ULL) % alertPages);
     if (!inStatusScreen && alertPage != gAlertPage) hudChanged = true;
     gAlertPage = alertPage;
