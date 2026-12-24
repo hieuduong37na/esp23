@@ -6,10 +6,7 @@
 
 #include "assets/generated_assets.h"
 #include "display/bitmap_font.h"
-#if __has_include("system/lunar.h")
 #include "system/lunar.h"
-#define WAZE_HUD_HAS_LUNAR 1
-#endif
 
 namespace waze_hud::idle {
 
@@ -23,28 +20,10 @@ struct View {
     const char *wifi2;
     const char *wifi3;
     const char *warning;      // thay cho dong am lich khi mat ket noi (nullptr = khong)
-    int prevHour{-1};         // gio/phut truoc khi doi, de lat tu so cu
-    int prevMinute{-1};
-    float flip{1.0F};         // tien do lat 0..1 (1 = dung yen)
 };
 
-// Cat va ep net ve theo nua la lich: half -1 = nua tren, 1 = nua duoi, 0 = ca chu so
-struct Flap { int half; float mid; float scale; };
-inline Flap gFlap{0, 0.0F, 1.0F};
-
 inline void dot(Canvas &c, float x, float y) {
-    const int cx = static_cast<int>(x + 0.5F), cy = static_cast<int>(y + 0.5F);
-    if (gFlap.half == 0) {
-        c.fillCircle(cx, cy, 9, colors::Black);
-        return;
-    }
-    for (int dy = -9; dy <= 9; ++dy) {
-        const float row = static_cast<float>(cy + dy);
-        if ((gFlap.half < 0 && row >= gFlap.mid) || (gFlap.half > 0 && row < gFlap.mid)) continue;
-        const int w = static_cast<int>(std::sqrt(static_cast<float>(81 - dy * dy)));
-        const int yy = static_cast<int>(gFlap.mid + (row - gFlap.mid) * gFlap.scale);
-        c.fillRect(cx - w, yy, 2 * w + 1, 1, colors::Black);
-    }
+    c.fillCircle(static_cast<int>(x + 0.5F), static_cast<int>(y + 0.5F), 9, colors::Black);
 }
 inline void stroke(Canvas &c, float x0, float y0, float x1, float y1) {
     const int n = static_cast<int>(std::fmax(std::fabs(x1 - x0), std::fabs(y1 - y0))) / 2 + 1;
@@ -72,30 +51,6 @@ inline void digit(Canvas &c, int d, int x, int y) {
     case 9: arc(c, m, t + 25, 22, 25, 0, 360); stroke(c, r, t + 25, r, b - 34); arc(c, m, b - 34, 22, 34, 0, 150); break;
     default: stroke(c, l + 8, y + 50, r - 8, y + 50); break;
     }
-}
-
-inline void halfDigit(Canvas &c, int d, int x, int y, int half, float scale) {
-    gFlap = {half, static_cast<float>(y + 50), scale};
-    digit(c, d, x, y);
-    gFlap.half = 0;
-}
-
-// Ve 1 o so kieu lat lich: nua tren cu gap xuong, roi nua duoi moi mo ra
-inline void flipDigit(Canvas &c, int oldD, int newD, int x, int y, float p) {
-    const int mid = y + 50;
-    if (p >= 1.0F || p < 0.0F || oldD == newD || oldD < 0) {
-        digit(c, newD, x, y);
-    } else {
-        halfDigit(c, newD, x, y, -1, 1.0F);
-        halfDigit(c, oldD, x, y, 1, 1.0F);
-        const bool top = p < 0.5F;
-        const float scale = top ? 1.0F - 2.0F * p : 2.0F * p - 1.0F;
-        const int h = static_cast<int>(52 * scale);
-        c.fillRect(x - 2, top ? mid - h : mid, 62, h, colors::White);
-        halfDigit(c, top ? oldD : newD, x, y, top ? -1 : 1, scale);
-        c.fillRect(x - 2, top ? mid - h : mid + h, 62, 2, colors::rgb565(150, 150, 150));
-    }
-    c.fillRect(x - 2, mid - 1, 62, 2, colors::White);   // khe giua hai la
 }
 
 // Mau theo nhiet do: <= 24 xanh duong, 25..31 cam, >= 32 do
@@ -145,24 +100,20 @@ inline void draw(Canvas &c, int ox, int oy, const View &v) {
     }
 
     const int y = 40 + oy;
-    const int hh = valid ? t.tm_hour : -1, mm = valid ? t.tm_min : -1;
-    const int ph = v.prevHour >= 0 ? v.prevHour : hh, pm = v.prevMinute >= 0 ? v.prevMinute : mm;
-    flipDigit(c, valid ? ph / 10 : -1, valid ? hh / 10 : -1, 14 + ox, y, v.flip);
-    flipDigit(c, valid ? ph % 10 : -1, valid ? hh % 10 : -1, 80 + ox, y, v.flip);
+    digit(c, valid ? t.tm_hour / 10 : -1, 14 + ox, y);
+    digit(c, valid ? t.tm_hour % 10 : -1, 80 + ox, y);
     c.fillRect(153 + ox, y + 28, 14, 14, colors::Black);
     c.fillRect(153 + ox, y + 66, 14, 14, colors::Black);
-    flipDigit(c, valid ? pm / 10 : -1, valid ? mm / 10 : -1, 182 + ox, y, v.flip);
-    flipDigit(c, valid ? pm % 10 : -1, valid ? mm % 10 : -1, 248 + ox, y, v.flip);
+    digit(c, valid ? t.tm_min / 10 : -1, 182 + ox, y);
+    digit(c, valid ? t.tm_min % 10 : -1, 248 + ox, y);
 
     if (v.warning) {
         c.fontText(ox, 154 + oy, v.warning, assets::kTextMedium, colors::Black, 320, true);
-#ifdef WAZE_HUD_HAS_LUNAR
     } else if (valid) {
         const lunar::Date d = lunar::fromSolar(t.tm_mday, t.tm_mon + 1, t.tm_year + 1900);
         std::snprintf(text, sizeof(text), "Âm lịch: %d/%d%s - %s %s", d.day, d.month, d.leap ? " nhuận" : "",
                       lunar::can(d.year), lunar::chi(d.year));
         c.fontText(ox, 154 + oy, text, assets::kTextMedium, colors::Black, 320, true);
-#endif
     }
 
     c.fillRect(ox, 182 + oy, 320, 2, colors::Black);
