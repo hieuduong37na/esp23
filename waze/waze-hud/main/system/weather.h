@@ -33,6 +33,17 @@ inline Data snapshot() {
     return gData;
 }
 
+// Chep chuoi UTF-8 vao bo dem, khong cat doi ky tu tieng Viet
+inline void copyUtf8(char *dst, size_t size, const char *src) {
+    size_t n = std::strlen(src);
+    if (n >= size) {
+        n = size - 1;
+        while (n > 0 && (static_cast<unsigned char>(src[n]) & 0xC0) == 0x80) --n;
+    }
+    std::memcpy(dst, src, n);
+    dst[n] = 0;
+}
+
 inline cJSON *getJson(const char *url) {
     static char body[1024];
     esp_http_client_config_t config{};
@@ -59,7 +70,9 @@ inline cJSON *getJson(const char *url) {
                 total += n;
             }
             body[total] = 0;
-            if (total > 0) {
+            if (total >= static_cast<int>(sizeof(body)) - 1) {
+                ESP_LOGW("WEATHER", "HTTP body qua lon (>= %d bytes)", total);
+            } else if (total > 0) {
                 json = cJSON_Parse(body);
                 if (!json) ESP_LOGW("WEATHER", "JSON parse fail (%d bytes)", total);
             } else {
@@ -80,7 +93,7 @@ inline bool update() {
     double lat = personal::kWeatherLat;
     double lon = personal::kWeatherLon;
     char place[40];
-    std::snprintf(place, sizeof(place), "%s", personal::kWeatherPlace);
+    copyUtf8(place, sizeof(place), personal::kWeatherPlace);
 
     if (place[0] == 0) {   // tu doan vi tri theo dia chi IP
         cJSON *json = getJson("http://ip-api.com/json/?fields=status,city,lat,lon");
@@ -89,7 +102,7 @@ inline bool update() {
         const cJSON *lo = cJSON_GetObjectItem(json, "lon");
         const bool ok = cJSON_IsString(city) && cJSON_IsNumber(la) && cJSON_IsNumber(lo);
         if (ok) {
-            std::snprintf(place, sizeof(place), "%s", city->valuestring);
+            copyUtf8(place, sizeof(place), city->valuestring);
             lat = la->valuedouble;
             lon = lo->valuedouble;
             ESP_LOGW("WEATHER", "Vi tri IP: %s (%.4f, %.4f)", place, lat, lon);
@@ -134,7 +147,7 @@ inline void task(void *) {
     for (;;) {
         char ip[16]{};
         MonitorLink::instance().wifiIp(ip, sizeof(ip));
-        if (ip[0] == 0) {
+        if (ip[0] == 0 || std::strcmp(ip, "0.0.0.0") == 0) {
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
         }
@@ -146,10 +159,20 @@ inline void task(void *) {
             continue;
         }
         const bool ok = update();
+        ESP_LOGI("WEATHER", "stack con trong: %u byte",
+                 static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
         vTaskDelay(pdMS_TO_TICKS(ok ? 15 * 60 * 1000 : 30 * 1000));
     }
 }
 
-inline void start() { (void)xTaskCreate(task, "weather", 3584, nullptr, 3, nullptr); }
+inline void start() {
+    static TaskHandle_t handle = nullptr;
+    if (handle != nullptr) return;   // tranh tao 2 task dung chung bo dem body
+    if (xTaskCreate(task, "weather", 5120, nullptr, 3, &handle) != pdPASS) {
+        handle = nullptr;
+        ESP_LOGE("WEATHER", "Khong tao duoc task, heap=%u",
+                 static_cast<unsigned>(esp_get_free_heap_size()));
+    }
+}
 
 }  // namespace waze_hud::weather
