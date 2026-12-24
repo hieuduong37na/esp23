@@ -1654,6 +1654,17 @@ void HudRenderer::renderMonitor(Canvas &canvas, const Rect &region, const Monito
     }
 }
 
+// Mau dong ho theo khung gio: sang xanh -> chieu do, dem xanh duong
+static uint16_t clockColorForHour(int hour) {
+    if (hour >= 5 && hour < 8) return colors::rgb565(40, 220, 120);    // xanh la
+    if (hour >= 8 && hour < 11) return colors::rgb565(160, 225, 60);   // xanh non
+    if (hour >= 11 && hour < 13) return colors::rgb565(255, 220, 40);  // vang
+    if (hour >= 13 && hour < 15) return colors::rgb565(255, 165, 30);  // cam
+    if (hour >= 15 && hour < 17) return colors::rgb565(255, 110, 30);  // cam do
+    if (hour >= 17 && hour < 19) return colors::rgb565(255, 60, 50);   // do
+    return colors::rgb565(80, 160, 255);                               // dem
+}
+
 void HudRenderer::renderStatus(Canvas &canvas, const Rect &region, const HudState &state, const DeviceSettings &settings) {
     canvas.clear(colors::Background);
 
@@ -1668,18 +1679,18 @@ void HudRenderer::renderStatus(Canvas &canvas, const Rect &region, const HudStat
     constexpr bool kIsUsb = false;
 #endif
 
-    // Status badge on the right
-    const char *statusText = state.signalStale ? "MẤT TÍN HIỆU" : state.connected ? "ĐÃ KẾT NỐI" : (kIsUsb ? "CHỜ CÁP USB" : "CHỜ BLUETOOTH");
-    const uint16_t statusColor = state.signalStale ? colors::Amber : state.connected ? colors::Green : (kIsUsb ? colors::Amber : colors::Cyan);
-    constexpr int badgeW = 120;
-    const int badgeX = layout::Width - badgeW - 8;
-    canvas.fillRect(badgeX - region.x, 6 - region.y, badgeW, 22, colors::Panel);
-    canvas.line(badgeX - region.x, 6 - region.y, badgeX + badgeW - region.x, 6 - region.y, statusColor);
-    canvas.line(badgeX - region.x, 28 - region.y, badgeX + badgeW - region.x, 28 - region.y, statusColor);
-    canvas.line(badgeX - region.x, 6 - region.y, badgeX - region.x, 28 - region.y, statusColor);
-    canvas.line(badgeX + badgeW - region.x, 6 - region.y, badgeX + badgeW - region.x, 28 - region.y, statusColor);
-    canvas.fillCircle(badgeX + 9 - region.x, 17 - region.y, 3, statusColor);
-    canvas.fontText(badgeX + 16 - region.x, 9 - region.y, statusText, assets::kTextSmall, colors::White, badgeW - 20, false);
+    // Bieu tuong Bluetooth: vang = dang cho / mat tin hieu, xanh = da ket noi
+    const uint16_t btColor = (state.connected && !state.signalStale) ? colors::Green : colors::Amber;
+    const int bx = layout::Width - 24 - region.x;
+    const int by = 17 - region.y;
+    for (int t = 0; t < 2; ++t) {   // ve 2 lan cho net dam
+        const int x = bx + t;
+        canvas.line(x, by - 11, x, by + 11, btColor);
+        canvas.line(x, by - 11, x + 6, by - 5, btColor);
+        canvas.line(x + 6, by - 5, x - 6, by + 6, btColor);
+        canvas.line(x, by + 11, x + 6, by + 5, btColor);
+        canvas.line(x + 6, by + 5, x - 6, by - 6, btColor);
+    }
 
     // Instructions Card Box (sy = 42..188)
     constexpr int cardX = 10;
@@ -1703,14 +1714,30 @@ void HudRenderer::renderStatus(Canvas &canvas, const Rect &region, const HudStat
         char dateText[48];
         std::snprintf(dateText, sizeof(dateText), "%s, %02d/%02d/%04d", dayLabel,
                       tmNow.tm_mday, tmNow.tm_mon + 1, tmNow.tm_year + 1900);
-        canvas.fontTextScaled(cardX - region.x, cardY + 4 - region.y, timeText, assets::kTextLarge, colors::Cyan, 2.7f, cardW, true);
+        canvas.fontTextScaled(cardX - region.x, cardY + 4 - region.y, timeText, assets::kTextLarge, clockColorForHour(tmNow.tm_hour), 2.7f, cardW, true);
         canvas.fontText(cardX - region.x, cardY + 90 - region.y, dateText, assets::kTextMedium, colors::White, cardW, true);
 
         const weather::Data w = personal::kEnableMonitor ? weather::snapshot() : weather::Data{};
         if (w.updatedUs != 0 && esp_timer_get_time() - w.updatedUs < 3600LL * 1000000LL) {
-            char weatherText[64];
-            std::snprintf(weatherText, sizeof(weatherText), "%s  |  %d độ C", w.place, w.temperature);
-            canvas.fontText(cardX + 40 - region.x, cardY + 118 - region.y, weatherText, assets::kTextMedium, colors::Amber, cardW - 40, true);
+            const uint16_t tempColor = w.temperature <= 24 ? colors::Cyan
+                                     : w.temperature <= 31 ? colors::Amber : colors::Red;
+            const int rowY = cardY + 126 - region.y;
+
+            const int tx = cardX + 66 - region.x;   // nhiet ke
+            canvas.fillRect(tx - 2, rowY - 12, 5, 18, tempColor);
+            canvas.fillCircle(tx, rowY + 8, 6, tempColor);
+
+            char tempText[16];
+            std::snprintf(tempText, sizeof(tempText), "%d", w.temperature);
+            const int textX = tx + 14;
+            canvas.fontText(textX, cardY + 112 - region.y, tempText, assets::kTextLarge, tempColor, 60, false);
+            const int degX = textX + canvas.fontTextWidth(tempText, assets::kTextLarge) + 6;
+            canvas.fillCircle(degX, rowY - 8, 4, tempColor);   // dau do
+            canvas.fillCircle(degX, rowY - 8, 2, colors::Panel);
+            canvas.fontText(degX + 7, cardY + 112 - region.y, "C", assets::kTextLarge, tempColor, 30, false);
+            const int placeX = degX + 40;
+            canvas.fontText(placeX, cardY + 118 - region.y, w.place, assets::kTextMedium, colors::White,
+                            cardX + cardW - 6 - region.x - placeX, false);
 
             // Bieu tuong: troi quang = mat troi/trang, co may = may, mua = may + giot nuoc
             const int ix = cardX + 24 - region.x;
@@ -1721,7 +1748,7 @@ void HudRenderer::renderStatus(Canvas &canvas, const Rect &region, const HudStat
                 const uint16_t sun = w.night ? colors::White : colors::Amber;
                 canvas.fillCircle(ix, iy, 7, sun);
                 if (w.night) {
-                    canvas.fillCircle(ix + 4, iy - 3, 6, colors::Background);
+                    canvas.fillCircle(ix + 4, iy - 3, 6, colors::Panel);
                 } else {
                     canvas.line(ix - 13, iy, ix - 10, iy, sun);
                     canvas.line(ix + 10, iy, ix + 13, iy, sun);
