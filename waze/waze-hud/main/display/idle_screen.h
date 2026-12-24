@@ -87,7 +87,7 @@ inline void halfCard(Canvas &c, int x, int y, const Mask &m, bool top, float s, 
             if (!((bits >> b) & 1U)) { ++b; continue; }
             const int start = b;
             while (b < 64 && ((bits >> b) & 1U)) ++b;
-            c.fillRect(x + 2 + start, dy, b - start, 1, colors::White);
+            c.fillRect(x + 2 + start, dy, b - start, 1, colors::Black);
         }
     }
 }
@@ -95,9 +95,12 @@ inline void halfCard(Canvas &c, int x, int y, const Mask &m, bool top, float s, 
 inline void flipCard(Canvas &c, int x, int y, int slot, int now, int before) {
     static Mask cur[4], old[4];
     const float p = now == before ? 1.0F : gFlip;
-    const uint16_t bg = colors::rgb565(28, 30, 36);
-    const uint16_t flap = colors::rgb565(55, 58, 68);   // la dang lat sang hon
+    const uint16_t bg = colors::White;
+    const uint16_t flap = colors::rgb565(222, 224, 230);  // la dang lat toi hon
     digit(cur[slot], now);
+    c.fillRect(x + 3, y - 2, kCardW - 6, 2 * kHalfH + 4, colors::Black);            // vien the
+    c.fillRect(x - 2, y + 3, kCardW + 4, 2 * kHalfH - 6, colors::Black);
+    c.fillRect(x, y + 1, kCardW, 2 * kHalfH - 2, colors::Black);
     if (p >= 1.0F) {
         halfCard(c, x, y, cur[slot], true, 1.0F, bg);
         halfCard(c, x, y, cur[slot], false, 1.0F, bg);
@@ -108,7 +111,7 @@ inline void flipCard(Canvas &c, int x, int y, int slot, int now, int before) {
         if (p < 0.5F) halfCard(c, x, y, old[slot], true, 1.0F - 2.0F * p, flap);
         else halfCard(c, x, y, cur[slot], false, 2.0F * p - 1.0F, flap);
     }
-    c.fillRect(x, y + kHalfH - 1, kCardW, 2, colors::White);                       // khe ban le
+    c.fillRect(x, y + kHalfH - 1, kCardW, 2, colors::rgb565(150, 150, 150));       // khe ban le
     c.fillRect(x, y + kHalfH - 5, 3, 10, colors::rgb565(150, 150, 150));            // chot trai
     c.fillRect(x + kCardW - 3, y + kHalfH - 5, 3, 10, colors::rgb565(150, 150, 150)); // chot phai
 }
