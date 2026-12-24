@@ -35,6 +35,7 @@ public:
     MonitorSnapshot snapshot();
     void wifiIp(char *out, size_t size);   // chuoi rong neu chua noi WiFi
     void suspendWifi();                    // goi truoc khi bat WiFi OTA
+    bool monitorOnly() const { return mode_ == 2; }
 
 private:
     friend struct WebHandlers;             // trang cai dat (monitor_link.cpp)

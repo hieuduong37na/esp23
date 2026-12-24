@@ -8,13 +8,11 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include <algorithm>
-#include "esp_timer.h"
 #include "system/weather.h"
 #include <ctime>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
 
 namespace waze_hud {
 namespace {
@@ -118,6 +116,30 @@ int64_t localClockMillis(const HudState &state) {
     return state.clockUnixSeconds * 1000LL + static_cast<int64_t>(elapsedMs) +
            static_cast<int64_t>(state.timezoneOffsetMinutes) * 60000LL;
 }
+
+const char *const kDaysOfWeek[] = {
+    "CHỦ NHẬT", "THỨ HAI", "THỨ BA", "THỨ TƯ", "THỨ NĂM", "THỨ SÁU", "THỨ BẢY"
+};
+
+// Che do dem: theo cai dat, hoac tu dong 17:30 -> 06:00
+bool isNightMode(const HudState &state, const DeviceSettings &settings) {
+    bool isNight = false;
+    if (settings.theme == UiTheme::Night) {
+        isNight = true;
+    } else if (settings.theme == UiTheme::Day) {
+        isNight = false;
+    } else {
+        const int64_t clockMs = localClockMillis(state);
+        if (clockMs != INT64_MIN) {
+            const int64_t minute = (clockMs / 1000LL) / 60;
+            const int normMin = static_cast<int>((minute % 1440 + 1440) % 1440);
+            // Khung giờ giảm độ sáng tự động: 17:30 -> 06:00
+            isNight = (normMin >= 17 * 60 + 30 || normMin < 6 * 60);
+        }
+    }
+    return isNight;
+}
+
 
 uint8_t calculateTimeOfDayBrightness(int normalizedMinute, uint8_t maxBrightness) {
     constexpr int kDayStartMinute = 6 * 60;          // 06:00 (360)
@@ -951,7 +973,7 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
         const MonitorSnapshot mon = MonitorLink::instance().snapshot();
         const auto otaNow = WifiOtaManager::instance().snapshot();
         const auto confirmNow = TouchSensor::instance().confirmStatus();
-        const bool hudLive = state.connected && state.hasProducerState;
+        const bool hudLive = !MonitorLink::instance().monitorOnly() && state.connected && state.hasProducerState;
         const bool monitorNow = mon.fresh && !hudLive && !otaNow.active &&
                                 !confirmNow.confirming && !systemStatus.visible;
         if (monitorNow) {
@@ -1754,10 +1776,6 @@ void HudRenderer::renderMainCluster(Canvas &canvas, const HudState &state,
             struct tm tmVal{};
             gmtime_r(&localSec, &tmVal);
 
-            static const char *const kDaysOfWeek[] = {
-                "CHỦ NHẬT", "THỨ HAI", "THỨ BA", "THỨ TƯ",
-                "THỨ NĂM", "THỨ SÁU", "THỨ BẢY"
-            };
             const char *dayStr = (tmVal.tm_wday >= 0 && tmVal.tm_wday <= 6)
                 ? kDaysOfWeek[tmVal.tm_wday] : "";
 
@@ -1798,20 +1816,7 @@ void HudRenderer::renderMainCluster(Canvas &canvas, const HudState &state,
     constexpr int signY = 112;
 
     // Kiểm tra chế độ ban đêm: Tuân theo Giao diện (Theme) từ cấu hình hoặc giờ tự động
-    bool isNight = false;
-    if (settings.theme == UiTheme::Night) {
-        isNight = true;
-    } else if (settings.theme == UiTheme::Day) {
-        isNight = false;
-    } else {
-        const int64_t clockMs = localClockMillis(state);
-        if (clockMs != INT64_MIN) {
-            const int64_t minute = (clockMs / 1000LL) / 60;
-            const int normMin = static_cast<int>((minute % 1440 + 1440) % 1440);
-            // Khung giờ giảm độ sáng tự động: 17:30 -> 06:00
-            isNight = (normMin >= 17 * 60 + 30 || normMin < 6 * 60);
-        }
-    }
+    const bool isNight = isNightMode(state, settings);
 
     const bool over = firmwareOverspeed(state, settings);
     const bool near = state.speedLimitKmh > 0 &&
@@ -1859,10 +1864,6 @@ void HudRenderer::renderManeuver(Canvas &canvas, const HudState &state, const De
             struct tm tmVal{};
             gmtime_r(&localSec, &tmVal);
 
-            static const char *const kDaysOfWeek[] = {
-                "CHỦ NHẬT", "THỨ HAI", "THỨ BA", "THỨ TƯ",
-                "THỨ NĂM", "THỨ SÁU", "THỨ BẢY"
-            };
             const char *dayStr = (tmVal.tm_wday >= 0 && tmVal.tm_wday <= 6)
                 ? kDaysOfWeek[tmVal.tm_wday] : "";
 
@@ -1928,20 +1929,7 @@ void HudRenderer::renderSpeedCluster(Canvas &canvas, const HudState &state,
 #endif
 
     // Kiểm tra chế độ ban đêm: Tuân theo Giao diện (Theme) từ cấu hình hoặc giờ tự động
-    bool isNight = false;
-    if (settings.theme == UiTheme::Night) {
-        isNight = true;
-    } else if (settings.theme == UiTheme::Day) {
-        isNight = false;
-    } else {
-        const int64_t clockMs = localClockMillis(state);
-        if (clockMs != INT64_MIN) {
-            const int64_t minute = (clockMs / 1000LL) / 60;
-            const int normMin = static_cast<int>((minute % 1440 + 1440) % 1440);
-            // Khung giờ giảm độ sáng tự động: 17:30 -> 06:00
-            isNight = (normMin >= 17 * 60 + 30 || normMin < 6 * 60);
-        }
-    }
+    const bool isNight = isNightMode(state, settings);
 
     const uint16_t signBgColor = isNight ? colors::Panel : colors::White;
     const uint16_t signTextColor = isNight ? colors::White : colors::Black;
@@ -2264,10 +2252,6 @@ void HudRenderer::renderGuidance(Canvas &canvas, const HudState &state,
                 struct tm tmVal{};
                 gmtime_r(&localSec, &tmVal);
 
-                static const char *const kDaysOfWeek[] = {
-                    "CHỦ NHẬT", "THỨ HAI", "THỨ BA", "THỨ TƯ",
-                    "THỨ NĂM", "THỨ SÁU", "THỨ BẢY"
-                };
                 const char *dayStr = (tmVal.tm_wday >= 0 && tmVal.tm_wday <= 6)
                     ? kDaysOfWeek[tmVal.tm_wday] : "";
                 const int year = std::clamp(tmVal.tm_year + 1900, 2000, 2099);

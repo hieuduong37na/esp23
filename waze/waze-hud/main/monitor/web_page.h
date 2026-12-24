@@ -25,15 +25,16 @@ button{background:#27c;border:0;font-weight:bold}.s{background:#1a1a1a;padding:1
 <script>
 const $=i=>document.getElementById(i);
 const msg=t=>$('m').textContent=t;
+const h=t=>String(t).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const post=(u,b)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b});
 async function st(){try{const j=await(await fetch('/api/status')).json();
-$('st').innerHTML='WiFi: <b>'+(j.sta?j.ssid+' ('+j.ip+')':(j.ssid?j.ssid+' (chưa nối)':'chưa cài'))+'</b>'+
+$('st').innerHTML='WiFi: <b>'+(j.sta?h(j.ssid)+' ('+j.ip+')':(j.ssid?h(j.ssid)+' (chưa nối)':'chưa cài'))+'</b>'+
 (j.ap?'<br>Đang phát WiFi cài đặt: WazeHUD-Setup':'')+'<br>Dữ liệu: máy tính '+(j.f[0]?'có':'-')+', NAS '+(j.f[1]?'có':'-')+', điện thoại '+(j.f[2]?'có':'-')+
 '<br>Bộ nhớ trống: '+Math.round(j.heap/1024)+' KB';
 if(!window.l){window.l=1;$('mode').value=j.mode;$('src').value=j.src}}catch(e){}}
 async function sm(){await post('/api/mode','mode='+$('mode').value+'&source='+$('src').value);msg('Đã lưu chế độ.')}
 async function sc(){msg('Đang quét...');try{const a=await(await fetch('/api/scan')).json();
-$('list').innerHTML='<option value="">-- chọn WiFi --</option>'+a.map(x=>'<option value="'+x.s.replace(/"/g,'&quot;')+'">'+x.s+' ('+x.r+' dBm)</option>').join('');
+$('list').innerHTML='<option value="">-- chọn WiFi --</option>'+a.map(x=>'<option value="'+h(x.s)+'">'+h(x.s)+' ('+x.r+' dBm)</option>').join('');
 msg('Tìm thấy '+a.length+' WiFi.')}catch(e){msg('Quét lỗi, thử lại.')}}
 async function sw(){const s=$('ssid').value;if(!s){msg('Hãy nhập tên WiFi.');return}
 try{await post('/api/wifi','ssid='+encodeURIComponent(s)+'&pass='+encodeURIComponent($('pass').value));}catch(e){}

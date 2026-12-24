@@ -40,6 +40,22 @@ namespace waze_hud {
 struct WebHandlers {
     static MonitorLink &link() { return MonitorLink::instance(); }
 
+    // Dang nhap: ten "admin", mat khau = kWifiPass (hien tren man hinh HUD)
+    static bool allowed(httpd_req_t *req) {
+        char plain[80];
+        char code[120];
+        char got[140]{};
+        std::snprintf(plain, sizeof(plain), "admin:%s", personal::kWifiPass);
+        if (web::base64(plain, code, sizeof(code)) &&
+            httpd_req_get_hdr_value_str(req, "Authorization", got, sizeof(got)) == ESP_OK &&
+            std::strncmp(got, "Basic ", 6) == 0 && std::strcmp(got + 6, code) == 0)
+            return true;
+        httpd_resp_set_status(req, "401 Unauthorized");
+        httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"WazeHUD\"");
+        httpd_resp_send(req, "Can dang nhap", HTTPD_RESP_USE_STRLEN);
+        return false;
+    }
+
     static esp_err_t sendText(httpd_req_t *req, const char *type, const char *text) {
         httpd_resp_set_type(req, type);
         return httpd_resp_send(req, text, HTTPD_RESP_USE_STRLEN);
@@ -57,9 +73,10 @@ struct WebHandlers {
         return true;
     }
 
-    static esp_err_t page(httpd_req_t *req) { return sendText(req, "text/html; charset=utf-8", web::kPage); }
+    static esp_err_t page(httpd_req_t *req) { if (!allowed(req)) return ESP_OK; return sendText(req, "text/html; charset=utf-8", web::kPage); }
 
     static esp_err_t status(httpd_req_t *req) {
+        if (!allowed(req)) return ESP_OK;
         MonitorLink &self = link();
         char ssid[128];
         web::jsonAppend(ssid, sizeof(ssid), 0, self.ssid_);
@@ -78,6 +95,7 @@ struct WebHandlers {
     }
 
     static esp_err_t scan(httpd_req_t *req) {
+        if (!allowed(req)) return ESP_OK;
         MonitorLink &self = link();
         if (!self.gotIp_) esp_wifi_disconnect();   // dang thu noi thi khong quet duoc
         if (esp_wifi_scan_start(nullptr, true) != ESP_OK) return httpd_resp_send_500(req);
@@ -107,6 +125,7 @@ struct WebHandlers {
     }
 
     static esp_err_t wifi(httpd_req_t *req) {
+        if (!allowed(req)) return ESP_OK;
         char body[400];
         char ssid[33]{};
         char pass[65]{};
@@ -120,6 +139,7 @@ struct WebHandlers {
     }
 
     static esp_err_t mode(httpd_req_t *req) {
+        if (!allowed(req)) return ESP_OK;
         char body[64];
         char value[8];
         if (!readBody(req, body, sizeof(body))) return httpd_resp_send_500(req);
@@ -137,6 +157,7 @@ struct WebHandlers {
     }
 
     static esp_err_t forget(httpd_req_t *req) {
+        if (!allowed(req)) return ESP_OK;
         MonitorLink &self = link();
         const esp_err_t result = sendText(req, "text/plain", "OK");
         vTaskDelay(pdMS_TO_TICKS(300));
@@ -187,7 +208,7 @@ MonitorLink &MonitorLink::instance() {
 
 bool MonitorLink::hudLive() const {
     const HudState state = HudStateStore::instance().snapshot();
-    return state.connected && state.hasProducerState;
+    return mode_ != 2 && state.connected && state.hasProducerState;   // che do 2: giu WiFi
 }
 
 // ---------------- USB ----------------
@@ -451,7 +472,7 @@ void MonitorLink::wifiTask(void *arg) {
                     ESP_LOGW(kTag, "WIFI-AP DHCP: ip=%s start=%s up=%d", esp_err_to_name(ipErr),
                              esp_err_to_name(dhcpErr), static_cast<int>(esp_netif_is_netif_up(apNet)));
                 }
-                self->startWeb();
+                if (!self->suspended_) self->startWeb();   // khong chiem cong 80 cua OTA
                 ESP_LOGW(kTag, "WIFI-AP web server: %s", self->server_ ? "OK" : "LOI");
                 running = true;
                 self->connecting_ = false;

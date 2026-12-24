@@ -45,4 +45,23 @@ inline size_t jsonAppend(char *dst, size_t cap, size_t pos, const char *src) {
     return pos;
 }
 
+// Ma hoa base64 cho dang nhap HTTP Basic. Tra ve false neu bo dem qua nho.
+inline bool base64(const char *src, char *out, size_t cap) {
+    static const char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const size_t len = std::strlen(src);
+    if ((len + 2) / 3 * 4 + 1 > cap) return false;
+    size_t o = 0;
+    for (size_t i = 0; i < len; i += 3) {
+        unsigned v = static_cast<unsigned char>(src[i]) << 16;
+        if (i + 1 < len) v |= static_cast<unsigned char>(src[i + 1]) << 8;
+        if (i + 2 < len) v |= static_cast<unsigned char>(src[i + 2]);
+        out[o++] = kTable[(v >> 18) & 63];
+        out[o++] = kTable[(v >> 12) & 63];
+        out[o++] = i + 1 < len ? kTable[(v >> 6) & 63] : '=';
+        out[o++] = i + 2 < len ? kTable[v & 63] : '=';
+    }
+    out[o] = 0;
+    return true;
+}
+
 }  // namespace waze_hud::web
