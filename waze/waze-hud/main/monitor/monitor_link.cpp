@@ -41,6 +41,14 @@ volatile bool apActive = false;
 
 int64_t nowMs() { return esp_timer_get_time() / 1000; }
 
+void copyStr(char *dst, size_t dstSize, const char *src) {
+    if (!dst || dstSize == 0) return;
+    if (!src) { dst[0] = 0; return; }
+    const size_t n = std::min(std::strlen(src), dstSize - 1);
+    std::memcpy(dst, src, n);
+    dst[n] = 0;
+}
+
 void fillStaConfig(wifi_config_t &wc, const char *ssid, const char *pass) {
     wc = {};
     if (!ssid || ssid[0] == 0) return;
@@ -145,9 +153,9 @@ struct WebHandlers {
         bool hasIp = false;
         int64_t last[kMonitorSlots];
         portENTER_CRITICAL(&lock);
-        std::snprintf(ssidRaw, sizeof(ssidRaw), "%s", self.ssid_);
+        copyStr(ssidRaw, sizeof(ssidRaw), self.ssid_);
         hasIp = self.gotIp_;
-        if (hasIp) std::snprintf(ipRaw, sizeof(ipRaw), "%s", self.ip_);
+        if (hasIp) copyStr(ipRaw, sizeof(ipRaw), self.ip_);
         for (int i = 0; i < kMonitorSlots; ++i) last[i] = self.lastMs_[i];
         portEXIT_CRITICAL(&lock);
 
@@ -444,8 +452,8 @@ void MonitorLink::loadCredentials() {
     nvs_close(nvs);
 
     portENTER_CRITICAL(&lock);
-    std::snprintf(ssid_, sizeof(ssid_), "%s", ssidBuf);
-    std::snprintf(pass_, sizeof(pass_), "%s", passBuf);
+    copyStr(ssid_, sizeof(ssid_), ssidBuf);
+    copyStr(pass_, sizeof(pass_), passBuf);
     portEXIT_CRITICAL(&lock);
     if (hasMode) mode_ = std::clamp<int>(modeVal, 0, 2);
     if (hasSrc) source_ = std::clamp<int>(srcVal, 0, 3);
@@ -457,8 +465,8 @@ void MonitorLink::setCredentials(const char *ssid, const char *pass) {
     portENTER_CRITICAL(&lock);
     changed = std::strcmp(ssid, ssid_) != 0 || std::strcmp(pass, pass_) != 0;
     if (changed) {
-        std::snprintf(ssid_, sizeof(ssid_), "%s", ssid);
-        std::snprintf(pass_, sizeof(pass_), "%s", pass);
+        copyStr(ssid_, sizeof(ssid_), ssid);
+        copyStr(pass_, sizeof(pass_), pass);
     }
     portEXIT_CRITICAL(&lock);
 
@@ -479,7 +487,7 @@ void MonitorLink::setCredentials(const char *ssid, const char *pass) {
 void MonitorLink::wifiIp(char *out, size_t size) {
     if (!out || size == 0) return;
     portENTER_CRITICAL(&lock);
-    std::snprintf(out, size, "%s", gotIp_ ? ip_ : "");
+    copyStr(out, size, gotIp_ ? ip_ : "");
     portEXIT_CRITICAL(&lock);
 }
 
@@ -514,7 +522,7 @@ void MonitorLink::wifiEvent(void *arg, const char *base, int32_t id, void *data)
             self->connecting_ = false;
         }
     } else if (base == IP_EVENT) {
-        if (id == IP_EVENT_AP_STAIPASSIGNED) {
+        if (id == IP_EVENT_ASSIGNED_IP_TO_CLIENT) {
             ESP_LOGW(kTag, "WIFI-AP: da cap IP cho dien thoai");
         } else if (id == IP_EVENT_STA_GOT_IP) {
             const auto *event = static_cast<ip_event_got_ip_t *>(data);
@@ -527,7 +535,7 @@ void MonitorLink::wifiEvent(void *arg, const char *base, int32_t id, void *data)
             IP4_ADDR(&dns.ip.u_addr.ip4, 1, 1, 1, 1);
             (void)esp_netif_set_dns_info(event->esp_netif, ESP_NETIF_DNS_BACKUP, &dns);
             portENTER_CRITICAL(&lock);
-            std::snprintf(self->ip_, sizeof(self->ip_), "%s", ipBuf);
+            copyStr(self->ip_, sizeof(self->ip_), ipBuf);
             self->gotIp_ = true;
             portEXIT_CRITICAL(&lock);
             forceConnectUntilMs = 0;
@@ -556,8 +564,8 @@ void MonitorLink::wifiTask(void *arg) {
 
     auto snapshotCreds = [&]() {
         portENTER_CRITICAL(&lock);
-        std::snprintf(ssidCopy, sizeof(ssidCopy), "%s", self->ssid_);
-        std::snprintf(passCopy, sizeof(passCopy), "%s", self->pass_);
+        copyStr(ssidCopy, sizeof(ssidCopy), self->ssid_);
+        copyStr(passCopy, sizeof(passCopy), self->pass_);
         portEXIT_CRITICAL(&lock);
     };
 
