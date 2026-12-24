@@ -41,14 +41,6 @@ volatile bool apActive = false;
 
 int64_t nowMs() { return esp_timer_get_time() / 1000; }
 
-void copyStr(char *dst, size_t dstSize, const char *src) {
-    if (!dst || dstSize == 0) return;
-    if (!src) { dst[0] = 0; return; }
-    const size_t n = std::min(std::strlen(src), dstSize - 1);
-    std::memcpy(dst, src, n);
-    dst[n] = 0;
-}
-
 void fillStaConfig(wifi_config_t &wc, const char *ssid, const char *pass) {
     wc = {};
     if (!ssid || ssid[0] == 0) return;
@@ -90,6 +82,20 @@ void setupApDhcp() {
     const esp_err_t dhcpErr = esp_netif_dhcps_start(apNet);
     ESP_LOGW(kTag, "WIFI-AP DHCP: ip=%s start=%s up=%d", esp_err_to_name(ipErr),
              esp_err_to_name(dhcpErr), static_cast<int>(esp_netif_is_netif_up(apNet)));
+}
+
+void onTimeSync(struct timeval *tv) {
+    ESP_LOGW(kTag, "SNTP OK, epoch=%lld", static_cast<long long>(tv->tv_sec));
+}
+
+// Khoi tao (lai) SNTP; goi moi khi vua co IP
+void startSntp() {
+    esp_netif_sntp_deinit();   // an toan ca khi chua init
+    esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+    sntp.sync_cb = onTimeSync;
+    const esp_err_t err = esp_netif_sntp_init(&sntp);
+    ESP_LOGW(kTag, "Kich hoat SNTP: %s, free heap=%u", esp_err_to_name(err),
+             static_cast<unsigned>(esp_get_free_heap_size()));
 }
 
 void disableSoftAp() {
@@ -153,9 +159,9 @@ struct WebHandlers {
         bool hasIp = false;
         int64_t last[kMonitorSlots];
         portENTER_CRITICAL(&lock);
-        copyStr(ssidRaw, sizeof(ssidRaw), self.ssid_);
+        std::snprintf(ssidRaw, sizeof(ssidRaw), "%s", self.ssid_);
         hasIp = self.gotIp_;
-        if (hasIp) copyStr(ipRaw, sizeof(ipRaw), self.ip_);
+        if (hasIp) std::snprintf(ipRaw, sizeof(ipRaw), "%s", self.ip_);
         for (int i = 0; i < kMonitorSlots; ++i) last[i] = self.lastMs_[i];
         portEXIT_CRITICAL(&lock);
 
@@ -318,7 +324,7 @@ esp_err_t MonitorLink::init() {
     if (usb != ESP_OK && usb != ESP_ERR_INVALID_STATE)
         ESP_LOGW(kTag, "USB driver install failed: %s", esp_err_to_name(usb));
     else
-        xTaskCreate(usbTask, "monitor_usb", 2560, this, 2, nullptr);
+        xTaskCreate(usbTask, "monitor_usb", 3072, this, 2, nullptr);
 
     ESP_LOGW(kTag, "Monitor bat, free heap=%u", static_cast<unsigned>(esp_get_free_heap_size()));
     return xTaskCreate(wifiTask, "monitor_wifi", 3584, this, 2, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
@@ -452,8 +458,8 @@ void MonitorLink::loadCredentials() {
     nvs_close(nvs);
 
     portENTER_CRITICAL(&lock);
-    copyStr(ssid_, sizeof(ssid_), ssidBuf);
-    copyStr(pass_, sizeof(pass_), passBuf);
+    std::snprintf(ssid_, sizeof(ssid_), "%s", ssidBuf);
+    std::snprintf(pass_, sizeof(pass_), "%s", passBuf);
     portEXIT_CRITICAL(&lock);
     if (hasMode) mode_ = std::clamp<int>(modeVal, 0, 2);
     if (hasSrc) source_ = std::clamp<int>(srcVal, 0, 3);
@@ -465,8 +471,8 @@ void MonitorLink::setCredentials(const char *ssid, const char *pass) {
     portENTER_CRITICAL(&lock);
     changed = std::strcmp(ssid, ssid_) != 0 || std::strcmp(pass, pass_) != 0;
     if (changed) {
-        copyStr(ssid_, sizeof(ssid_), ssid);
-        copyStr(pass_, sizeof(pass_), pass);
+        std::snprintf(ssid_, sizeof(ssid_), "%s", ssid);
+        std::snprintf(pass_, sizeof(pass_), "%s", pass);
     }
     portEXIT_CRITICAL(&lock);
 
@@ -487,7 +493,7 @@ void MonitorLink::setCredentials(const char *ssid, const char *pass) {
 void MonitorLink::wifiIp(char *out, size_t size) {
     if (!out || size == 0) return;
     portENTER_CRITICAL(&lock);
-    copyStr(out, size, gotIp_ ? ip_ : "");
+    std::snprintf(out, size, "%s", gotIp_ ? ip_ : "");
     portEXIT_CRITICAL(&lock);
 }
 
@@ -522,7 +528,7 @@ void MonitorLink::wifiEvent(void *arg, const char *base, int32_t id, void *data)
             self->connecting_ = false;
         }
     } else if (base == IP_EVENT) {
-        if (id == IP_EVENT_ASSIGNED_IP_TO_CLIENT) {
+        if (id == IP_EVENT_AP_STAIPASSIGNED) {
             ESP_LOGW(kTag, "WIFI-AP: da cap IP cho dien thoai");
         } else if (id == IP_EVENT_STA_GOT_IP) {
             const auto *event = static_cast<ip_event_got_ip_t *>(data);
@@ -535,7 +541,7 @@ void MonitorLink::wifiEvent(void *arg, const char *base, int32_t id, void *data)
             IP4_ADDR(&dns.ip.u_addr.ip4, 1, 1, 1, 1);
             (void)esp_netif_set_dns_info(event->esp_netif, ESP_NETIF_DNS_BACKUP, &dns);
             portENTER_CRITICAL(&lock);
-            copyStr(self->ip_, sizeof(self->ip_), ipBuf);
+            std::snprintf(self->ip_, sizeof(self->ip_), "%s", ipBuf);
             self->gotIp_ = true;
             portEXIT_CRITICAL(&lock);
             forceConnectUntilMs = 0;
@@ -550,7 +556,6 @@ void MonitorLink::wifiTask(void *arg) {
     auto *self = static_cast<MonitorLink *>(arg);
     bool running = false;
     bool ready = false;
-    bool sntpStartedOnce = false;
     bool sntpTriggered = false;
     int sock = -1;
     int64_t nextTry = 0;
@@ -564,8 +569,8 @@ void MonitorLink::wifiTask(void *arg) {
 
     auto snapshotCreds = [&]() {
         portENTER_CRITICAL(&lock);
-        copyStr(ssidCopy, sizeof(ssidCopy), self->ssid_);
-        copyStr(passCopy, sizeof(passCopy), self->pass_);
+        std::snprintf(ssidCopy, sizeof(ssidCopy), "%s", self->ssid_);
+        std::snprintf(passCopy, sizeof(passCopy), "%s", self->pass_);
         portEXIT_CRITICAL(&lock);
     };
 
@@ -706,20 +711,12 @@ void MonitorLink::wifiTask(void *arg) {
         }
 
         if (running && self->gotIp_) {
+            staStartedAt = nowMs();   // mat mang thi cho du 25s moi bat lai AP
             if (gotIpAt == 0) gotIpAt = nowMs();
             if (!sntpTriggered) {
                 sntpTriggered = true;
-                if (!sntpStartedOnce) {
-                    (void)esp_netif_sntp_start();
-                    sntpStartedOnce = true;
-                } else {
-                    esp_netif_sntp_deinit();
-                    esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
-                    (void)esp_netif_sntp_init(&sntp);
-                }
+                startSntp();
                 sntpCheckAt = nowMs() + 5000;
-                ESP_LOGW(kTag, "Da kich hoat SNTP, free heap=%u",
-                         static_cast<unsigned>(esp_get_free_heap_size()));
             }
             if (sntpCheckAt > 0 && nowMs() >= sntpCheckAt) {
                 sntpCheckAt = 0;
