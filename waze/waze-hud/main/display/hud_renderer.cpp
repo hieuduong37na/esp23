@@ -9,6 +9,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include <algorithm>
+#include "display/idle_screen.h"
 #include "system/weather.h"
 #include <ctime>
 #include <cmath>
@@ -1779,156 +1780,35 @@ static uint16_t clockColorForHour(int hour) {
 }
 
 void HudRenderer::renderStatus(Canvas &canvas, const Rect &region, const HudState &state, const DeviceSettings &settings) {
-    canvas.clear(colors::Background);
+    (void)settings;
+    const weather::Data w = personal::kEnableMonitor ? weather::snapshot() : weather::Data{};
+    char ip[16]{};
+    if (personal::kEnableMonitor) MonitorLink::instance().wifiIp(ip, sizeof(ip));
+    char password[48];
+    std::snprintf(password, sizeof(password), "MK: %s", personal::kWifiPass);
 
-    // Header bar (sy = 0..34)
-    canvas.fillRect(0 - region.x, 0 - region.y, layout::Width, 34, colors::Panel);
-    canvas.fillRect(0 - region.x, 34 - region.y, layout::Width, 1, colors::Muted);
-    canvas.fontText(12 - region.x, 8 - region.y, personal::kOwnerName, assets::kTextLarge, colors::Cyan, 140, false);
-
-#if __has_include("serial/serial_transport.h")
-    constexpr bool kIsUsb = true;
-#else
-    constexpr bool kIsUsb = false;
-#endif
-
-    // Bieu tuong Bluetooth: vang = dang cho / mat tin hieu, xanh = da ket noi
-    const uint16_t btColor = (state.connected && !state.signalStale) ? colors::Green : colors::Amber;
-    const int bx = layout::Width - 24 - region.x;
-    const int by = 17 - region.y;
-    for (int t = 0; t < 2; ++t) {   // ve 2 lan cho net dam
-        const int x = bx + t;
-        canvas.line(x, by - 11, x, by + 11, btColor);
-        canvas.line(x, by - 11, x + 6, by - 5, btColor);
-        canvas.line(x + 6, by - 5, x - 6, by + 6, btColor);
-        canvas.line(x, by + 11, x + 6, by + 5, btColor);
-        canvas.line(x + 6, by + 5, x - 6, by - 6, btColor);
-    }
-
-    // Instructions Card Box (sy = 42..188)
-    constexpr int cardX = 10;
-    constexpr int cardY = 42;
-    constexpr int cardW = 300;
-    constexpr int cardH = 146;
-    canvas.fillRect(cardX - region.x, cardY - region.y, cardW, cardH, colors::Panel);
-    canvas.line(cardX - region.x, cardY - region.y, cardX + cardW - region.x, cardY - region.y, colors::Muted);
-    canvas.line(cardX - region.x, cardY + cardH - region.y, cardX + cardW - region.x, cardY + cardH - region.y, colors::Muted);
-    canvas.line(cardX - region.x, cardY - region.y, cardX - region.x, cardY + cardH - region.y, colors::Muted);
-    canvas.line(cardX + cardW - region.x, cardY - region.y, cardX + cardW - region.x, cardY + cardH - region.y, colors::Muted);
-
-    const time_t localNow = idleLocalTime(state);
-
-    if (!state.connected && !state.signalStale && localNow != 0) {
-        std::tm tmNow{};
-        gmtime_r(&localNow, &tmNow);
-        const char *dayLabel = (tmNow.tm_wday >= 0 && tmNow.tm_wday <= 6) ? kDaysTitle[tmNow.tm_wday] : "";
-        char timeText[8];
-        std::snprintf(timeText, sizeof(timeText), "%02d:%02d", tmNow.tm_hour, tmNow.tm_min);
-        char dateText[48];
-        std::snprintf(dateText, sizeof(dateText), "%s, %02d/%02d/%04d", dayLabel,
-                      tmNow.tm_mday, tmNow.tm_mon + 1, tmNow.tm_year + 1900);
-        canvas.fontTextScaled(cardX - region.x, cardY + 4 - region.y, timeText, assets::kTextLarge, clockColorForHour(tmNow.tm_hour), 2.7f, cardW, true);
-        canvas.fontText(cardX - region.x, cardY + 90 - region.y, dateText, assets::kTextMedium, colors::White, cardW, true);
-
-        const weather::Data w = personal::kEnableMonitor ? weather::snapshot() : weather::Data{};
-        if (w.updatedUs != 0 && esp_timer_get_time() - w.updatedUs < 3600LL * 1000000LL) {
-            const uint16_t tempColor = w.temperature <= 24 ? colors::Cyan
-                                     : w.temperature <= 31 ? colors::Amber : colors::Red;
-            const int rowY = cardY + 126 - region.y;
-
-            const int tx = cardX + 66 - region.x;   // nhiet ke
-            canvas.fillRect(tx - 2, rowY - 12, 5, 18, tempColor);
-            canvas.fillCircle(tx, rowY + 8, 6, tempColor);
-
-            char tempText[16];
-            std::snprintf(tempText, sizeof(tempText), "%d", w.temperature);
-            const int textX = tx + 14;
-            canvas.fontText(textX, cardY + 112 - region.y, tempText, assets::kTextLarge, tempColor, 60, false);
-            const int degX = textX + canvas.fontTextWidth(tempText, assets::kTextLarge) + 6;
-            canvas.fillCircle(degX, rowY - 8, 4, tempColor);   // dau do
-            canvas.fillCircle(degX, rowY - 8, 2, colors::Panel);
-            canvas.fontText(degX + 7, cardY + 112 - region.y, "C", assets::kTextLarge, tempColor, 30, false);
-            const int placeX = degX + 40;
-            canvas.fontText(placeX, cardY + 118 - region.y, w.place, assets::kTextMedium, colors::White,
-                            cardX + cardW - 6 - region.x - placeX, false);
-
-            // Bieu tuong: troi quang = mat troi/trang, co may = may, mua = may + giot nuoc
-            const int ix = cardX + 24 - region.x;
-            const int iy = cardY + 126 - region.y;
-            const bool clear = w.code <= 1;
-            const bool rain = w.code >= 51;
-            if (w.code <= 2) {   // mat troi hoac trang (kem may neu ma = 2)
-                const uint16_t sun = w.night ? colors::White : colors::Amber;
-                canvas.fillCircle(ix, iy, 7, sun);
-                if (w.night) {
-                    canvas.fillCircle(ix + 4, iy - 3, 6, colors::Panel);
-                } else {
-                    canvas.line(ix - 13, iy, ix - 10, iy, sun);
-                    canvas.line(ix + 10, iy, ix + 13, iy, sun);
-                    canvas.line(ix, iy - 13, ix, iy - 10, sun);
-                    canvas.line(ix, iy + 10, ix, iy + 13, sun);
-                    canvas.line(ix - 9, iy - 9, ix - 7, iy - 7, sun);
-                    canvas.line(ix + 7, iy + 7, ix + 9, iy + 9, sun);
-                    canvas.line(ix - 9, iy + 9, ix - 7, iy + 7, sun);
-                    canvas.line(ix + 7, iy - 7, ix + 9, iy - 9, sun);
-                }
-            }
-            if (!clear) {   // dam may
-                canvas.fillCircle(ix - 5, iy + 3, 6, colors::White);
-                canvas.fillCircle(ix + 2, iy - 1, 8, colors::White);
-                canvas.fillCircle(ix + 9, iy + 4, 5, colors::White);
-                canvas.fillRect(ix - 5, iy + 3, 15, 7, colors::White);
-            }
-            if (rain) {
-                for (int drop = -5; drop <= 7; drop += 6) canvas.line(ix + drop, iy + 12, ix + drop - 2, iy + 16, colors::Amber);
-            }
-        }
-    } else if (state.signalStale) {
-        canvas.fontText(cardX + 15 - region.x, cardY + 25 - region.y, "Mất kết nối với điện thoại", assets::kTextMedium, colors::Amber, cardW - 30, false);
-        canvas.fontText(cardX + 15 - region.x, cardY + 60 - region.y, "Đang tự động kết nối lại...", assets::kTextSmall, colors::White, cardW - 30, false);
-        canvas.fontText(cardX + 15 - region.x, cardY + 85 - region.y, "Kiểm tra lại Bluetooth / Cáp trên máy", assets::kTextSmall, colors::Muted, cardW - 30, false);
-    } else if (state.connected) {
-        canvas.fontTextScaled(cardX - region.x, cardY + 22 - region.y, personal::kOwnerName, assets::kTextLarge, colors::Cyan, 2.0f, cardW, true);
-        canvas.fontText(cardX - region.x, cardY + 82 - region.y, personal::kSlogan, assets::kTextMedium, colors::White, cardW, true);
-        canvas.fontText(cardX - region.x, cardY + 115 - region.y, "Đang chờ lộ trình từ WazeMod...", assets::kTextSmall, colors::Muted, cardW, true);
+    idle::View view{};
+    view.localNow = idleLocalTime(state);
+    view.hasWeather = w.updatedUs != 0 && esp_timer_get_time() - w.updatedUs < 3600LL * 1000000LL;
+    view.temperature = w.temperature;
+    view.code = w.code;
+    view.night = w.night;
+    view.place = w.place;
+    if (!personal::kEnableMonitor) {
+        view.wifi1 = "Bluetooth";
+        view.wifi2 = "WazeHUD";
+        view.wifi3 = "";
+    } else if (ip[0] != 0) {
+        view.wifi1 = "WiFi OK";
+        view.wifi2 = ip;
+        view.wifi3 = "";
     } else {
-        canvas.fontText(cardX + 10 - region.x, cardY + 8 - region.y, "CÁCH KẾT NỐI VỚI ĐIỆN THOẠI:", assets::kTextSmall, colors::Amber, cardW - 20, false);
-        const uint16_t numColor = kIsUsb ? colors::Amber : colors::Cyan;
-
-        // Step 1
-        canvas.fillRect(cardX + 10 - region.x, cardY + 32 - region.y, 20, 20, numColor);
-        canvas.fontText(cardX + 16 - region.x, cardY + 34 - region.y, "1", assets::kTextSmall, colors::Background, 10, false);
-        const char *step1 = kIsUsb ? "Cắm cáp OTG vào cổng USB của HUD" : "Bật Bluetooth trên điện thoại";
-        canvas.fontText(cardX + 38 - region.x, cardY + 34 - region.y, step1, assets::kTextSmall, colors::White, cardW - 46, false);
-
-        // Step 2
-        canvas.fillRect(cardX + 10 - region.x, cardY + 68 - region.y, 20, 20, numColor);
-        canvas.fontText(cardX + 16 - region.x, cardY + 70 - region.y, "2", assets::kTextSmall, colors::Background, 10, false);
-        canvas.fontText(cardX + 38 - region.x, cardY + 70 - region.y, "Mở ứng dụng WazeMod", assets::kTextSmall, colors::White, cardW - 46, false);
-
-        // Step 3
-        canvas.fillRect(cardX + 10 - region.x, cardY + 104 - region.y, 20, 20, numColor);
-        canvas.fontText(cardX + 16 - region.x, cardY + 106 - region.y, "3", assets::kTextSmall, colors::Background, 10, false);
-        const char *step3 = kIsUsb ? "Cài đặt MOD -> Kết nối với thiết bị (USB)" : "Cài đặt MOD -> Kết nối với thiết bị";
-        canvas.fontText(cardX + 38 - region.x, cardY + 106 - region.y, step3, assets::kTextSmall, colors::White, cardW - 46, false);
+        view.wifi1 = personal::kWifiName;
+        view.wifi2 = password;
+        view.wifi3 = "192.168.4.1";
     }
-
-    // Footer: WiFi, mat khau va dia chi IP (chi hien khi bat che do giam sat WiFi)
-    if (personal::kEnableMonitor) {
-        char wifiIp[16]{};
-        MonitorLink::instance().wifiIp(wifiIp, sizeof(wifiIp));
-        char wifiLine[96];
-        std::snprintf(wifiLine, sizeof(wifiLine), "WiFi: %s  |  MK: %s", personal::kWifiName,
-                      personal::kWifiPass[0] ? personal::kWifiPass : "--");
-        char ipLine[48];
-        std::snprintf(ipLine, sizeof(ipLine), "Web: http://%s", wifiIp[0] ? wifiIp : "192.168.4.1");
-        canvas.fontText(0 - region.x, 198 - region.y, wifiLine, assets::kTextSmall, colors::Cyan, layout::Width, true);
-        canvas.fontText(0 - region.x, 218 - region.y, ipLine, assets::kTextSmall, colors::Amber, layout::Width, true);
-    } else {
-        const char *subhint = kIsUsb ? "Baudrate: 115200 bps | Cấp quyền USB" : "Tên thiết bị BLE: WazeHUD";
-        canvas.fontText(0 - region.x, 198 - region.y, subhint, assets::kTextSmall, colors::Cyan, layout::Width, true);
-        canvas.fontText(0 - region.x, 218 - region.y, personal::kSlogan, assets::kTextSmall, colors::Muted, layout::Width, true);
-    }
+    view.warning = state.signalStale ? "Mất kết nối, đang nối lại..." : nullptr;
+    idle::draw(canvas, -region.x, -region.y, view);
 }
 
 #if CONFIG_WAZE_HUD_DISPLAY_CYD_28
