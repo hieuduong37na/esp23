@@ -216,6 +216,17 @@ esp_err_t DeviceConfig::toggleMirror() {
     return ESP_OK;
 }
 
+esp_err_t DeviceConfig::apply(DeviceSettings candidate) {
+    ++candidate.revision;
+    const esp_err_t saved = saveSettings(candidate);
+    if (saved != ESP_OK) return saved;
+    taskENTER_CRITICAL(&lock_);
+    active_ = candidate;
+    taskEXIT_CRITICAL(&lock_);
+    HudStateStore::instance().refresh();
+    return ESP_OK;
+}
+
 void DeviceConfig::publishSchema(HlpSendLine send, void *context) {
     const DeviceSettings settings = snapshot();
     cJSON *root = envelope("cfg_begin");

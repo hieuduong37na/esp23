@@ -102,7 +102,8 @@ void TouchSensor::runLoop() {
                 status_.confirming = false;
                 status_.holdPercent = 0;
                 status_.remainingSeconds = 0;
-                if (touched) {
+                // Nut BOOT danh cho menu cai dat; OTA bang giu chi con tren man cam ung
+                if (touched && gpio_get_level(kBootButton) != 0) {
                     holdStartMs = nowMs;
                     state = State::FirstHold;
                 }

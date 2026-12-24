@@ -21,6 +21,7 @@
 #include "protocol/hlp_protocol.h"
 #include "sdkconfig.h"
 #include "state/hud_state_store.h"
+#include "system/settings_menu.h"
 #include "system/system_status.h"
 #include "touch/touch_sensor.h"
 #include "ota/wifi_ota_manager.h"
@@ -181,19 +182,17 @@ void orientationButtonTask(void *) {
             vTaskDelay(pdMS_TO_TICKS(40));
             if (gpio_get_level(kOrientationButton) == 0) {
                 const TickType_t pressedAt = xTaskGetTickCount();
-                bool statusVisible = false;
+                bool longHandled = false;
                 while (gpio_get_level(kOrientationButton) == 0) {
-                    if (!statusVisible && xTaskGetTickCount() - pressedAt >= kLongPressTicks) {
-                        SystemStatus::instance().show();
-                        HudStateStore::instance().refresh();
-                        statusVisible = true;
+                    if (!longHandled && xTaskGetTickCount() - pressedAt >= kLongPressTicks) {
+                        menu::longPress();   // mo menu / doi gia tri
+                        longHandled = true;
                     }
                     vTaskDelay(pdMS_TO_TICKS(20));
                 }
-                if (statusVisible) {
-                    SystemStatus::instance().hide();
-                    HudStateStore::instance().refresh();
-                } else {
+                if (!longHandled && menu::isOpen()) {
+                    menu::next();
+                } else if (!longHandled) {
                     bool doublePressed = false;
                     const TickType_t releasedAt = xTaskGetTickCount();
                     while (xTaskGetTickCount() - releasedAt < kDoublePressTicks) {
@@ -221,6 +220,7 @@ void orientationButtonTask(void *) {
                 }
             }
         }
+        menu::tick();
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
@@ -233,7 +233,7 @@ esp_err_t startOrientationButton() {
     config.pull_down_en = GPIO_PULLDOWN_DISABLE;
     config.intr_type = GPIO_INTR_DISABLE;
     ESP_RETURN_ON_ERROR(gpio_config(&config), kTag, "orientation/status button setup failed");
-    const BaseType_t created = xTaskCreate(orientationButtonTask, "hud_button", 2560,
+    const BaseType_t created = xTaskCreate(orientationButtonTask, "hud_button", 3584,
                                            nullptr, 3, nullptr);
     return created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }

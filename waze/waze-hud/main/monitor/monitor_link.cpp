@@ -762,4 +762,15 @@ void MonitorLink::wifiTask(void *arg) {
     }
 }
 
+void MonitorLink::setDisplay(int mode, int source) {
+    mode_ = std::clamp(mode, 0, 2);
+    source_ = std::clamp(source, 0, 3);
+    nvs_handle_t nvs;
+    if (nvs_open("hudnet", NVS_READWRITE, &nvs) != ESP_OK) return;
+    nvs_set_u8(nvs, "mode", static_cast<uint8_t>(mode_));
+    nvs_set_u8(nvs, "src", static_cast<uint8_t>(source_));
+    nvs_commit(nvs);
+    nvs_close(nvs);
+}
+
 }  // namespace waze_hud

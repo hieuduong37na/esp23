@@ -36,6 +36,9 @@ public:
     void wifiIp(char *out, size_t size);   // chuoi rong neu chua noi WiFi
     void suspendWifi();                    // goi truoc khi bat WiFi OTA
     bool monitorOnly() const { return mode_ == 2; }
+    int mode() const { return mode_; }
+    int source() const { return source_; }
+    void setDisplay(int mode, int source);   // luu che do va nguon hien thi
 
 private:
     friend struct WebHandlers;             // trang cai dat (monitor_link.cpp)

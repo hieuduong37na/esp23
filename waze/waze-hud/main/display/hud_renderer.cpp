@@ -1,4 +1,5 @@
 #include "display/hud_renderer.h"
+#include "system/settings_menu.h"
 
 #include "display/colors.h"
 #include "personal.h"
@@ -979,8 +980,45 @@ esp_err_t HudRenderer::init() {
     return ESP_OK;
 }
 
+static void renderMenu(Canvas &canvas, const Rect &region) {
+    canvas.clear(colors::Background);
+    canvas.fontText(10 - region.x, 6 - region.y, "CÀI ĐẶT", assets::kTextMedium, colors::Cyan, 300, false);
+    for (int i = 0; i < menu::kCount; ++i) {
+        const int y = 34 + i * 22;
+        const bool selected = i == menu::gIndex;
+        if (selected) canvas.fillRect(4 - region.x, y - 2 - region.y, layout::Width - 8, 22, colors::Panel);
+        char text[64];
+        menu::label(i, text, sizeof(text));
+        canvas.fontText(14 - region.x, y - region.y, text, assets::kTextMedium,
+                        selected ? colors::Amber : colors::White, layout::Width - 20, false);
+    }
+}
+
 void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
                          const SystemStatusSnapshot &systemStatus) {
+    static unsigned menuDrawn = 0;
+    static bool menuShown = false;
+    if (menu::isOpen()) {
+        if (!menuShown || menuDrawn != menu::gVersion) {
+            menuShown = true;
+            menuDrawn = menu::gVersion;
+#if CONFIG_WAZE_HUD_DISPLAY_CYD_28
+            renderRegion(layout::MainCluster, state, settings, systemStatus);
+#else
+            renderRegion(layout::Maneuver, state, settings, systemStatus);
+            renderRegion(layout::SpeedCluster, state, settings, systemStatus);
+#endif
+            renderRegion(layout::Alerts, state, settings, systemStatus);
+            renderRegion(layout::Guidance, state, settings, systemStatus);
+            renderRegion(layout::Street, state, settings, systemStatus);
+        }
+        return;
+    }
+    if (menuShown) {   // vua dong menu: ve lai toan bo
+        menuShown = false;
+        firstFrame_ = true;
+        monitorWasActive_ = false;
+    }
     if (personal::kEnableMonitor) {
         // Che do giam sat: hien thong so may tinh / NAS khi khong co HUD tu dien thoai
         const MonitorSnapshot mon = MonitorLink::instance().snapshot();
@@ -1318,7 +1356,9 @@ void HudRenderer::renderRegion(const Rect &region, const HudState &state,
     const auto otaSnap = WifiOtaManager::instance().snapshot();
     const auto confirmSnap = TouchSensor::instance().confirmStatus();
 
-    if (otaSnap.active) {
+    if (menu::isOpen()) {
+        renderMenu(canvas, region);
+    } else if (otaSnap.active) {
         renderOtaScreen(canvas, region, otaSnap);
     } else if (confirmSnap.confirming) {
         renderOtaConfirm(canvas, region, confirmSnap);
