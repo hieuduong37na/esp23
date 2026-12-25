@@ -999,7 +999,8 @@ static void renderMenu(Canvas &canvas, const Rect &region) {
     }
 }
 
-int gAlertPage = 0;   // trang canh bao dang hien (2 canh bao moi trang)
+bool gResidential = false;   // dang o trong khu dan cu
+int gAlertScroll = 0;   // do dich (px) cua hang canh bao khi chay ngang
 
 // Giao dien dan duong theo mau: toa do = anh mau 1280x960 chia 4
 void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, const DeviceSettings &settings,
@@ -1009,7 +1010,6 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     const uint16_t panel = colors::rgb565(21, 29, 48);
     const uint16_t dark = colors::rgb565(9, 14, 27);
     const uint16_t red = colors::rgb565(230, 40, 42);
-    const uint16_t blue = colors::rgb565(0, 110, 255);
     const uint16_t cyan = colors::rgb565(80, 220, 240);
     const uint16_t green = colors::rgb565(80, 222, 120);
     char text[200];
@@ -1031,14 +1031,9 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
         canvas.fontTextScaled(cx - w / 2 + ox, cy - h / 2 + oy, number, assets::kNumberSpeedLimit,
                               textColor, scale, w, true);
     };
-    auto distanceText = [](int meters, const char *gap, char *out, size_t size) {
-        if (meters < 0) out[0] = 0;
-        else if (meters < 1000) std::snprintf(out, size, "%d%sm", meters, gap);
-        else std::snprintf(out, size, "%.1f%skm", meters / 1000.0, gap);
-    };
 
     canvas.clear(dark);
-    constexpr int bottomY = 206;
+    constexpr int bottomY = 188;   // khung duoi danh rieng cho bien hien tai
     const uint16_t line = colors::rgb565(60, 66, 82);
     const bool over = firmwareOverspeed(state, settings) || state.overSpeed;
     const int speed = std::max(0, static_cast<int>(state.speedKmh));
@@ -1055,11 +1050,18 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     // Hang tren: moi canh bao cua app (camera, CSGT, tram thu phi, nguy hiem...)
     AlertState alerts[8];
     const int count = collectSortedAlerts(state, alerts, 8);
-    const int pages = std::max(1, (count + 1) / 2);   // 2 canh bao moi trang de chu khong bi cat
-    const int page = gAlertPage % pages;
-    for (int slot = 0; slot < 2 && page * 2 + slot < count; ++slot) {
-        const AlertState &a = alerts[page * 2 + slot];
-        const int x = slot * 160 + 8;
+    // O trai: bien gan nhat, dung yen. O phai: cac bien con lai, tu 2 bien tro len thi chay trai -> phai
+    int list[8];
+    int total = 0, nearest = -1;
+    for (int i = 0; i < count; ++i) {
+        const AlertState &a = alerts[i];
+        // doan cam vuot la bien hien tai, da hien o khu rieng
+        if (state.noPassingZone && a.kind == AlertKind::NoPassing && a.distanceM == state.noPassingRemainingM) continue;
+        if (a.distanceM >= 0 && (nearest < 0 || a.distanceM < alerts[list[nearest]].distanceM)) nearest = total;
+        list[total++] = i;
+    }
+    if (nearest < 0) nearest = 0;
+    auto drawUpcoming = [&](const AlertState &a, int x) {
         if (a.kind == AlertKind::SpeedDrop && a.valueKmh > 0)
             sign(x + 23, 30, 22, 4, red, a.valueKmh, colors::Black, 0.65F);
         else
@@ -1067,10 +1069,20 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
         formatDistance(a.distanceM, text, sizeof(text));
         canvas.fontText(x + 52 + ox, 30 - assets::kTextLarge.lineHeight / 2 + oy, text, assets::kTextLarge,
                         alertDistanceColor(a.distanceM, colors::White), -1, false);
+    };
+    const int others = total - 1;
+    for (int i = 0, k = 0; i < total; ++i) {
+        if (i == nearest) continue;
+        const int x = others > 1 ? (k * 160 + gAlertScroll) % (others * 160) : 160;
+        ++k;
+        if (x < 320) drawUpcoming(alerts[list[i]], x + 8);
     }
-    if (count == 0) label(160, 30, 300, "Không có cảnh báo", assets::kTextMedium, colors::Muted);
-    for (int i = 0; pages > 1 && i < pages; ++i)   // cham chi trang
-        box(160 - pages * 5 + i * 10, 55, 6, 3, i == page ? colors::White : line);
+    if (total > 0) {
+        box(0, 0, 160, 60, dark);   // che bien dang chay
+        drawUpcoming(alerts[list[nearest]], 8);
+        if (others > 0) box(158, 10, 2, 42, line);
+    }
+    if (total == 0) label(160, 30, 300, "Không có cảnh báo", assets::kTextMedium, colors::Muted);
     box(8, 62, 304, 2, line);
     box(156, 74, 2, bottomY - 84, line);
 
@@ -1083,20 +1095,20 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
         const auto &font = canvas.fontTextWidth(text, assets::kTextLarge) <= 86 ? assets::kTextLarge
                                                                                 : assets::kTextMedium;
         label(111, 112, 86, text, font, colors::White);
-    } else {
-        const int64_t clockMs = localClockMillis(state);
-        if (clockMs != INT64_MIN) {
-            const int minute = static_cast<int>((clockMs / 60000LL) % 1440LL);
-            std::snprintf(text, sizeof(text), "%02d:%02d", minute / 60, minute % 60);
-            label(78, 130, 150, text, assets::kTextLarge, colors::White);
-        }
+    } else if (!gResidential && !state.noPassingZone) {
+        label(78, 126, 146, "Chưa dẫn đường", assets::kTextMedium, colors::Muted);
     }
 
-    // Cot phai: bien gioi han + huy hieu xanh, toc do xe
+    // Cot phai: bien gioi han, toc do xe
     sign(208, 126, 48, 8, red, state.speedLimitKmh > 0 ? state.speedLimitKmh : -1, colors::Black, 1.1F);
-    canvas.fillCircle(240 + ox, 166 + oy, 17, blue);
     std::snprintf(text, sizeof(text), "%d", speed);
-    label(240, 166, 34, text, assets::kTextMedium, colors::White);
+    // Toc do toi thieu (R.306): vong xanh, so trang, chi hien khi app co gui
+    if (state.hasMinimumSpeed && state.minimumSpeedKmh > 0) {
+        canvas.fillCircle(240 + ox, 166 + oy, 19, colors::rgb565(0, 90, 210));
+        char minimum[8];
+        std::snprintf(minimum, sizeof(minimum), "%d", std::min(state.minimumSpeedKmh, 999));
+        label(240, 166, 38, minimum, assets::kTextMedium, colors::White);
+    }
     // to nhat co the trong cot 64 px (toi da 1.35 lan)
     const float speedScale = std::min(1.35F, 64.0F / std::max(1, canvas.fontTextWidth(text, assets::kNumberSpeedLimit)));
     const int h = static_cast<int>(assets::kNumberSpeedLimit.lineHeight * speedScale);
@@ -1104,27 +1116,49 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
                           over && flashOn ? red : colors::White, speedScale, 64, true);
     label(288, 166, 64, "km/h", assets::kTextMedium, over ? red : colors::Muted);
 
-    // 8. Thanh day: duong hien tai + ETA
-    box(0, bottomY, 320, 240 - bottomY, panel);
-    const int textY = bottomY + (240 - bottomY - assets::kTextMedium.lineHeight) / 2 + oy;
-    char eta[24]{};
-    int etaW = 0;
+    // 8. ETA
     if (state.navigationActive && state.eta[0] != 0) {
-        std::snprintf(eta, sizeof(eta), "ETA %s", state.eta.data());
-        etaW = canvas.fontTextWidth(eta, assets::kTextMedium) + 6;
+        std::snprintf(text, sizeof(text), "ETA %s", state.eta.data());
+        label(290, 181, 60, text, assets::kTextSmall, green);
     }
-    if (state.signalStale) {
-        canvas.fontText(8 + ox, textY, "Mất kết nối...", assets::kTextMedium, colors::Amber, -1, false);
-    } else {
-        std::snprintf(text, sizeof(text), "HT: %s", displayStreet(state));
-        const int available = etaW ? std::max(60, 320 - etaW - 16) : 304;
-        const int width = canvas.fontTextWidth(text, assets::kTextMedium);
-        const int x = width <= available ? 8 + (available - width) / 2 : 8 - std::max(0, streetOffset);
-        canvas.fontText(x + ox, textY, text, assets::kTextMedium, colors::White, -1, false);
+
+    // 9. Khung duoi: co bien hien tai thi gio + duong ben trai, bien ben phai; khong co thi chiem ca khung
+    AlertKind kinds[2];
+    int n = 0;
+    if (gResidential) kinds[n++] = AlertKind::ResidentialStart;
+    if (state.noPassingZone) kinds[n++] = AlertKind::NoPassing;
+    const bool bottomSigns = navigating && n > 0;    // khong dan duong: bien len o dan duong
+    const int width = bottomSigns ? 107 : 320;       // be rong o gio + duong (ben trai)
+    const int center = width / 2;
+    box(0, bottomY, 320, 240 - bottomY, panel);
+
+    const int64_t nowClock = localClockMillis(state);
+    if (nowClock != INT64_MIN) {
+        const int minute = static_cast<int>((nowClock / 60000LL) % 1440LL);
+        std::snprintf(text, sizeof(text), "%02d:%02d", minute / 60, minute % 60);
+        label(center, 202, 100, text, assets::kTextLarge, colors::White);
     }
-    if (etaW) {
-        box(320 - etaW - 8, bottomY, etaW + 8, 240 - bottomY, panel);   // che phan chu chay
-        canvas.fontText(320 - etaW - 4 + ox, textY, eta, assets::kTextMedium, green, etaW, false);
+    const char *name = state.signalStale ? "Mất kết nối..." : displayStreet(state);
+    const int nameW = canvas.fontTextWidth(name, assets::kTextMedium);
+    const int x = nameW <= width - 10 ? center - nameW / 2 : 5 - std::max(0, streetOffset);
+    canvas.fontText(x + ox, 226 - assets::kTextMedium.lineHeight / 2 + oy, name, assets::kTextMedium,
+                    state.signalStale ? colors::Amber : colors::White, -1, false);
+
+    if (!navigating) {
+        for (int i = 0; i < n; ++i) {
+            AlertState current{};
+            current.kind = kinds[i];
+            drawAlertIcon(canvas, (n == 1 ? 78 : 40 + i * 76) + ox, 126 + oy, n == 1 ? 46 : 34, current, true);
+        }
+    }
+    if (bottomSigns) {
+        box(width, bottomY, 320 - width, 240 - bottomY, panel);   // che phan chu chay
+        box(width, bottomY + 6, 2, 40, line);
+        for (int i = 0; i < n; ++i) {
+            AlertState current{};
+            current.kind = kinds[i];
+            drawAlertIcon(canvas, (n == 1 ? 213 : 160 + i * 107) + ox, 214 + oy, 25, current, true);
+        }
     }
 }
 
@@ -1199,16 +1233,11 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
                                !sameText(state.eta, previous_.eta) ||
                                state.navigationActive != previous_.navigationActive;
     Canvas metrics(buffer_, layout::Street.width, layout::Street.height);
-    const bool hasEta = state.navigationActive && state.eta[0] != 0;
-    int etaW = 0;
-    if (hasEta) {
-        char etaBuf[16]{};
-        std::snprintf(etaBuf, sizeof(etaBuf), "ETA %s", state.eta.data());
-        etaW = metrics.fontTextWidth(etaBuf, assets::kTextMedium) + 6;
-    }
-    const int availableStreetWidth = hasEta ? std::max(60, layout::Width - etaW - 16) : 304;
+    const bool signsBesideStreet = state.navigationActive && state.maneuver != Maneuver::None &&
+                                   (gResidential || state.noPassingZone);
+    const int availableStreetWidth = signsBesideStreet ? 97 : 310;
     char streetDisplayBuf[180]{};
-    std::snprintf(streetDisplayBuf, sizeof(streetDisplayBuf), "HT: %s", displayStreet(state));
+    std::snprintf(streetDisplayBuf, sizeof(streetDisplayBuf), "%s", displayStreet(state));
     const int streetWidth = metrics.fontTextWidth(streetDisplayBuf, assets::kTextMedium);
     const bool shouldMarquee = state.connected && state.hasProducerState &&
                                streetWidth > availableStreetWidth;
@@ -1411,13 +1440,26 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
                   state.eta != previous_.eta || state.remainingMinutes != previous_.remainingMinutes ||
                   state.remainingKm != previous_.remainingKm || state.nextStreet != previous_.nextStreet ||
                   state.currentStreet != previous_.currentStreet ||
-                  guidanceChanged(state, previous_) || currentClockMinute != renderedClockMinute_);
+                  guidanceChanged(state, previous_) || currentClockMinute != renderedClockMinute_ ||
+                  state.hasMinimumSpeed != previous_.hasMinimumSpeed ||
+                  state.minimumSpeedKmh != previous_.minimumSpeedKmh);
 #endif
     AlertState pageAlerts[8];
-    const int alertPages = std::max(1, (collectSortedAlerts(state, pageAlerts, 8) + 1) / 2);
-    const int alertPage = static_cast<int>((nowMs / 3000ULL) % alertPages);
-    if (!inStatusScreen && alertPage != gAlertPage) hudChanged = true;
-    gAlertPage = alertPage;
+    const int alertCount = collectSortedAlerts(state, pageAlerts, 8);
+    const int others = alertCount - (state.noPassingZone ? 1 : 0) - 1;   // tru bien gan nhat dung yen
+    const int alertScroll = others > 1
+        ? static_cast<int>((nowMs / 50ULL * 2ULL) % static_cast<uint64_t>(others * 160)) : 0;   // 40 px/giay
+    const bool alertScrolled = alertScroll != gAlertScroll;
+    gAlertScroll = alertScroll;
+    // Khu dan cu: bat khi toi bien bat dau (<= 50 m), tat khi toi bien het
+    const bool wasResidential = gResidential;
+    if (!state.connected || state.sessionId != previous_.sessionId) gResidential = false;
+    for (int i = 0; i < alertCount; ++i) {
+        if (pageAlerts[i].distanceM < 0 || pageAlerts[i].distanceM > 50) continue;
+        if (pageAlerts[i].kind == AlertKind::ResidentialStart) gResidential = true;
+        if (pageAlerts[i].kind == AlertKind::ResidentialEnd) gResidential = false;
+    }
+    if (!inStatusScreen && gResidential != wasResidential) hudChanged = true;
     const bool triggerFullRedraw = hudChanged || systemStatusClosed || statusChanged || configChanged ||
                                    idleChanged || overspeedPhaseChanged || otaChanged || confirmChanged;
     if (triggerFullRedraw) {
@@ -1435,7 +1477,10 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
         streetRendered = true;
     } else if (!inStatusScreen) {
 #if CONFIG_WAZE_HUD_DISPLAY_CYD_28
-        constexpr int bottomLineY = 206;
+                if (alertScrolled && !inStatusScreen && !otaSnap.active && !confirmSnap.confirming) {
+            for (const Rect &r : {layout::MainCluster, layout::Alerts, layout::Guidance, layout::Street})
+                if (r.y < 60) renderRegion(r, state, settings, systemStatus);
+        }
         // Du lieu doi da ve lai toan bo o tren; o day chi con chu chay
         if (nextStreetMarqueeFrameChanged) {
             for (const Rect &r : {layout::MainCluster, layout::Alerts, layout::Guidance, layout::Street})
@@ -1444,7 +1489,7 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
         }
         if (marqueeFrameChanged) {
             for (const Rect &r : {layout::MainCluster, layout::Alerts, layout::Guidance, layout::Street})
-                if (r.y + r.height > bottomLineY) renderRegion(r, state, settings, systemStatus);
+                if (r.y + r.height > 188) renderRegion(r, state, settings, systemStatus);
             streetRendered = true;
         }
 #else
