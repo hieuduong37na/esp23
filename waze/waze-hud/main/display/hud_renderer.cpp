@@ -1105,7 +1105,7 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     // Toc do toi thieu (R.306): vong xanh, so trang, chi hien khi app co gui
     if (state.hasMinimumSpeed && state.minimumSpeedKmh > 0) {
         canvas.fillCircle(240 + ox, 166 + oy, 19, colors::rgb565(0, 90, 210));
-        char minimum[8];
+        char minimum[16];
         std::snprintf(minimum, sizeof(minimum), "%d", std::min(state.minimumSpeedKmh, 999));
         label(240, 166, 38, minimum, assets::kTextMedium, colors::White);
     }
