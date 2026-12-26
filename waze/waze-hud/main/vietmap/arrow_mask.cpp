@@ -19,6 +19,18 @@ bool arrowMaskFromRgb(const uint8_t *rgb, int width, int height, ArrowMask &mask
         std::sort(values, values + 4);
         background[channel] = (values[1] + values[2]) / 2;
     }
+    // Bien bao cam/canh bao co vien do; mui ten re thi khong.
+    int red = 0;
+    for (int i = 0; i < count; ++i)
+        if (rgb[i * 3] >= 140 && rgb[i * 3 + 1] < 100 && rgb[i * 3 + 2] < 100) ++red;
+    mask.sign = red * 100 >= count * 5;
+    if (mask.sign) {
+        for (int i = 0; i < count; ++i)
+            mask.alpha[i] = static_cast<uint8_t>((rgb[i * 3] & 0xE0) | ((rgb[i * 3 + 1] & 0xE0) >> 3) | (rgb[i * 3 + 2] >> 6));
+        mask.width = static_cast<uint16_t>(width);
+        mask.height = static_cast<uint16_t>(height);
+        return true;
+    }
     int strongest = 0;
     for (int i = 0; i < count; ++i) {
         int distance = 0;

@@ -12,6 +12,7 @@ namespace waze_hud {
 constexpr int kArrowMaxSide = 64;
 
 struct ArrowMask {
+    bool sign{false};  // anh la bien bao (co vien do): alpha[] luu mau RGB332
     uint16_t width{0};
     uint16_t height{0};
     uint8_t alpha[kArrowMaxSide * kArrowMaxSide]{};

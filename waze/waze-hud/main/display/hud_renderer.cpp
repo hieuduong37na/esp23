@@ -1024,6 +1024,30 @@ bool gResidential = false;   // dang o trong khu dan cu
 int gAlertScroll = 0;   // do dich (px) cua hang canh bao khi chay ngang
 
 // Giao dien dan duong theo mau: toa do = anh mau 1280x960 chia 4
+constexpr int kVmSignMarker = -777;  // canh bao gia: bien bao VIETMAP gui bang anh
+
+bool vietmapSignShown(const HudState &state) {
+    if (!state.fromVietmap || state.maneuver != Maneuver::AppImage || !state.arrowVisible) return false;
+    const bool sign = ArrowStore::instance().lock().sign;
+    ArrowStore::instance().unlock();
+    return sign;
+}
+
+// Ve anh bien bao (RGB332) thanh hinh tron duong kinh side
+void drawVietmapSign(Canvas &canvas, int left, int top, int side) {
+    const ArrowMask &image = ArrowStore::instance().lock();
+    for (int y = 0; image.width != 0 && y < side; ++y) {
+        for (int x = 0; x < side; ++x) {
+            const int dx = 2 * x - side + 1, dy = 2 * y - side + 1;
+            if (dx * dx + dy * dy > side * side) continue;
+            const uint8_t v = image.alpha[(y * image.height / side) * image.width + x * image.width / side];
+            canvas.fillRect(left + x, top + y, 1, 1,
+                            colors::rgb565((v >> 5) * 255 / 7, ((v >> 2) & 7) * 255 / 7, (v & 3) * 85));
+        }
+    }
+    ArrowStore::instance().unlock();
+}
+
 void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, const DeviceSettings &settings,
                     int nextStreetOffset, int streetOffset, bool flashOn) {
     const int ox = -region.x;
@@ -1058,7 +1082,8 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     const uint16_t line = colors::rgb565(60, 66, 82);
     const bool over = firmwareOverspeed(state, settings) || state.overSpeed;
     const int speed = std::max(0, static_cast<int>(state.speedKmh));
-    const bool navigating = state.navigationActive && state.maneuver != Maneuver::None;
+    const bool signFrame = vietmapSignShown(state);  // goi "chi duong" thuc ra la bien sap toi
+    const bool navigating = !signFrame && state.navigationActive && state.maneuver != Maneuver::None;
 
     // Ten duong tiep theo (cot trai, ve truoc de phan ben phai che chu chay du)
     if (navigating && state.nextStreet[0] != 0) {
@@ -1069,10 +1094,17 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     box(156, 64, 164, bottomY - 64, dark);
 
     // Hang tren: moi canh bao cua app (camera, CSGT, tram thu phi, nguy hiem...)
-    AlertState alerts[8];
-    const int count = collectSortedAlerts(state, alerts, 8);
+    AlertState alerts[9];
+    int count = collectSortedAlerts(state, alerts, 8);
+    if (signFrame) {
+        alerts[count] = AlertState{};
+        alerts[count].kind = AlertKind::Hazard;
+        alerts[count].valueKmh = kVmSignMarker;
+        alerts[count].distanceM = state.maneuverDistanceM;
+        ++count;
+    }
     // O trai: bien gan nhat, dung yen. O phai: cac bien con lai, tu 2 bien tro len thi chay trai -> phai
-    int list[8];
+    int list[9];
     int total = 0, nearest = -1;
     for (int i = 0; i < count; ++i) {
         const AlertState &a = alerts[i];
@@ -1083,7 +1115,9 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     }
     if (nearest < 0) nearest = 0;
     auto drawUpcoming = [&](const AlertState &a, int x) {
-        if (a.kind == AlertKind::SpeedDrop && a.valueKmh > 0)
+        if (a.valueKmh == kVmSignMarker)
+            drawVietmapSign(canvas, x + 2 + ox, 9 + oy, 42);
+        else if (a.kind == AlertKind::SpeedDrop && a.valueKmh > 0)
             sign(x + 23, 30, 22, 4, red, a.valueKmh, colors::Black, 0.65F);
         else
             drawAlertIcon(canvas, x + 23 + ox, 30 + oy, 21, a, true);
@@ -1091,16 +1125,14 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
         canvas.fontText(x + 52 + ox, 30 - assets::kTextLarge.lineHeight / 2 + oy, text, assets::kTextLarge,
                         alertDistanceColor(a.distanceM, colors::White), -1, false);
     };
-    // VIETMAP: bien sap toi gan nhat hien to o o chi duong (de len mui ten), khong o hang tren
-    const bool alertInSlot = state.fromVietmap && total > 0;
     const int others = total - 1;
     for (int i = 0, k = 0; i < total; ++i) {
         if (i == nearest) continue;
-        const int x = others > 1 ? (k * 160 + gAlertScroll) % (others * 160) : (alertInSlot ? 0 : 160);
+        const int x = others > 1 ? (k * 160 + gAlertScroll) % (others * 160) : 160;
         ++k;
         if (x < 320) drawUpcoming(alerts[list[i]], x + 8);
     }
-    if (total > 0 && !alertInSlot) {
+    if (total > 0) {
         box(0, 0, 160, 60, dark);   // che bien dang chay
         drawUpcoming(alerts[list[nearest]], 8);
         if (others > 0) box(158, 10, 2, 42, line);
@@ -1110,15 +1142,7 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     box(156, 74, 2, bottomY - 84, line);
 
     // Cot trai: mui ten + khoang cach, hoac gio khi khong dan duong
-    if (alertInSlot) {
-        const AlertState &a = alerts[list[nearest]];
-        if (a.kind == AlertKind::SpeedDrop && a.valueKmh > 0)
-            sign(78, 102, 36, 6, red, a.valueKmh, colors::Black, 0.9F);
-        else
-            drawAlertIcon(canvas, 78 + ox, 102 + oy, 36, a, true);
-        formatDistance(a.distanceM, text, sizeof(text));
-        label(78, 150, 146, text, assets::kTextLarge, alertDistanceColor(a.distanceM, colors::White));
-    } else if (navigating) {
+    if (navigating) {
         canvas.setTranslation(settings.offsetX + 2 + ox, settings.offsetY + 37 + oy);
         drawManeuverIcon(canvas, state.maneuver, state.roundaboutExit, colors::White);
         canvas.setTranslation(settings.offsetX, settings.offsetY);
@@ -1148,7 +1172,7 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     label(288, 166, 64, "km/h", assets::kTextMedium, over ? red : colors::Muted);
 
     // 8. ETA
-    if (state.navigationActive && state.eta[0] != 0) {
+    if (!signFrame && state.navigationActive && state.eta[0] != 0) {
         std::snprintf(text, sizeof(text), "ETA %s", state.eta.data());
         label(290, 181, 60, text, assets::kTextSmall, green);
     }
@@ -1158,7 +1182,7 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     int n = 0;
     if (gResidential) kinds[n++] = AlertKind::ResidentialStart;
     if (state.noPassingZone) kinds[n++] = AlertKind::NoPassing;
-    const bool bottomSigns = (navigating || alertInSlot) && n > 0;    // khong dan duong: bien len o dan duong
+    const bool bottomSigns = navigating && n > 0;    // khong dan duong: bien len o dan duong
     const int width = bottomSigns ? 107 : 320;       // be rong o gio + duong (ben trai)
     const int center = width / 2;
     box(0, bottomY, 320, 240 - bottomY, panel);
@@ -1175,7 +1199,7 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     canvas.fontText(x + ox, 226 - assets::kTextMedium.lineHeight / 2 + oy, name, assets::kTextMedium,
                     state.signalStale ? colors::Amber : colors::White, -1, false);
 
-    if (!navigating && !alertInSlot) {
+    if (!navigating) {
         for (int i = 0; i < n; ++i) {
             AlertState current{};
             current.kind = kinds[i];
@@ -1196,6 +1220,7 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
 void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
                          const SystemStatusSnapshot &systemStatus) {
     gArrowVisible = state.arrowVisible;
+
     static unsigned menuDrawn = 0;
     static bool menuShown = false;
     if (menu::isOpen()) {
@@ -1423,7 +1448,7 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
 #endif
     AlertState pageAlerts[8];
     const int alertCount = collectSortedAlerts(state, pageAlerts, 8);
-    const int others = alertCount - (state.noPassingZone ? 1 : 0) - 1;   // tru bien gan nhat dung yen
+    const int others = alertCount + (vietmapSignShown(state) ? 1 : 0) - (state.noPassingZone ? 1 : 0) - 1;   // tru bien gan nhat dung yen
     const int alertScroll = others > 1
         ? static_cast<int>((nowMs / 50ULL * 2ULL) % static_cast<uint64_t>(others * 160)) : 0;   // 40 px/giay
     const bool alertScrolled = alertScroll != gAlertScroll;
