@@ -12,7 +12,7 @@
 
 namespace waze_hud::menu {
 
-enum Item { kMode, kSource, kBright, kTheme, kRotate, kMirror, kIp, kOta, kExit, kCount };
+enum Item { kBright, kTheme, kRotate, kMirror, kIp, kOta, kExit, kCount };
 
 inline volatile bool gOpen = false;
 inline volatile bool gConfirmOta = false;
@@ -54,8 +54,6 @@ inline void longPress() {
     MonitorLink &link = MonitorLink::instance();
     DeviceSettings s = DeviceConfig::instance().snapshot();
     switch (gIndex) {
-        case kMode: link.setDisplay((link.mode() + 1) % 3, link.source()); break;
-        case kSource: link.setDisplay(link.mode(), (link.source() + 1) % 4); break;
         case kBright:   // tu dong -> 25 -> 50 -> 75 -> 100 -> tu dong
             if (!s.fixedBrightness) { s.fixedBrightness = true; s.brightness = 25; }
             else if (s.brightness < 100) s.brightness = static_cast<uint8_t>((s.brightness / 25 + 1) * 25);
@@ -83,14 +81,10 @@ inline void longPress() {
 }
 
 inline void label(int item, char *out, size_t size) {
-    static const char *const kModes[] = {"Tự động", "Chỉ Waze", "Chỉ giám sát"};
-    static const char *const kSources[] = {"Luân phiên", "Máy tính", "NAS", "Điện thoại"};
     static const char *const kThemes[] = {"Tự động", "Ngày", "Đêm"};
     const DeviceSettings s = DeviceConfig::instance().snapshot();
     MonitorLink &link = MonitorLink::instance();
     switch (item) {
-        case kMode: std::snprintf(out, size, "Chế độ: %s", kModes[link.mode() % 3]); break;
-        case kSource: std::snprintf(out, size, "Nguồn: %s", kSources[link.source() % 4]); break;
         case kBright:
             if (s.fixedBrightness) std::snprintf(out, size, "Độ sáng: %u%%", static_cast<unsigned>(s.brightness));
             else std::snprintf(out, size, "Độ sáng: Tự động");

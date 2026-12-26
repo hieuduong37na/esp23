@@ -32,6 +32,7 @@ enum class Maneuver : uint8_t {
     FerryReserved = 18,
     RoundaboutStraight = 19,
     RoundaboutUTurn = 20,
+    AppImage = 21,  // mui ten do VIETMAP LIVE gui
 };
 
 enum class AlertKind : uint8_t {
@@ -152,6 +153,8 @@ struct HudState {
     Maneuver maneuver{Maneuver::None};
     Maneuver secondManeuver{Maneuver::None};
     int maneuverDistanceM{-1};
+    bool arrowVisible{false};
+    uint32_t arrowRevision{0};
     int roundaboutExit{0};
 
     std::array<char, kMaxStreetUtf8Bytes + 1> currentStreet{};

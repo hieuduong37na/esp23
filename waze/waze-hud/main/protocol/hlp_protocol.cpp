@@ -10,6 +10,7 @@
 #include "state/hud_state_store.h"
 #include <cstdio>
 #include <cstring>
+#include "vietmap/vietmap_link.h"
 
 namespace waze_hud {
 namespace {
@@ -18,6 +19,7 @@ namespace {
 #endif
 constexpr char kTag[] = "HLP";
 constexpr TickType_t kStaleTimeout = pdMS_TO_TICKS(3000);
+VietmapLink vietmap;
 }
 
 HlpProtocol &HlpProtocol::instance() {
@@ -27,7 +29,7 @@ HlpProtocol &HlpProtocol::instance() {
 
 esp_err_t HlpProtocol::start() {
     hlp_receiver_init(&receiver_, frameEntry, this);
-    const BaseType_t result = xTaskCreate(taskEntry, "hlp_protocol", 7168, this, 6, nullptr);
+    const BaseType_t result = xTaskCreate(taskEntry, "hlp_protocol", 8192, this, 6, nullptr);
     ESP_RETURN_ON_FALSE(result == pdPASS, ESP_ERR_NO_MEM, kTag, "Protocol task allocation failed");
     return ESP_OK;
 }
@@ -56,10 +58,12 @@ void HlpProtocol::run() {
                     HudState state{}; state.connected = true;
                     HudStateStore::instance().publish(state);
                     lastPeerActivity_ = xTaskGetTickCount();
+                    vietmap.reset();
                     break;
                 }
                 case BleEventKind::Disconnected: {
                     decoder_.resetSession();
+                    vietmap.reset();
                     hlp_receiver_init(&receiver_, frameEntry, this);
                     HudStateStore::instance().publish(HudState{});
                     break;
@@ -68,6 +72,10 @@ void HlpProtocol::run() {
                     sendDeviceDeclaration();
                     break;
                 case BleEventKind::Data:
+                    if (event.family != 0) {
+                        vietmap.feed(event.family == 2, event.bytes, event.length);
+                        break;
+                    }
                     hlp_receiver_feed(&receiver_, event.bytes, event.length);
                     if (receiver_.oversized != lastOversized_) {
                         lastOversized_ = receiver_.oversized;
@@ -80,8 +88,9 @@ void HlpProtocol::run() {
                     break;
             }
         }
+        vietmap.tick();
         HudState current = HudStateStore::instance().snapshot();
-        if (current.connected && current.hasProducerState && lastPeerActivity_ != 0 &&
+        if (!vietmap.active() && current.connected && current.hasProducerState && lastPeerActivity_ != 0 &&
             xTaskGetTickCount() - lastPeerActivity_ > kStaleTimeout) {
             current.hasProducerState = false;
             current.signalStale = true;

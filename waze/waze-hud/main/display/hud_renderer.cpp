@@ -10,6 +10,7 @@
 #include "esp_timer.h"
 #include <algorithm>
 #include "display/idle_screen.h"
+#include "vietmap/arrow_image.h"
 #include "system/weather.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -45,6 +46,7 @@ bool maneuverChanged(const HudState &a, const HudState &b) {
     return a.maneuver != b.maneuver || a.secondManeuver != b.secondManeuver ||
            a.maneuverDistanceM != b.maneuverDistanceM ||
            a.roundaboutExit != b.roundaboutExit ||
+           a.arrowVisible != b.arrowVisible || a.arrowRevision != b.arrowRevision ||
            !sameText(a.nextStreet, b.nextStreet);
 }
 
@@ -587,6 +589,8 @@ const assets::ColorBitmap *speedLimitAsset(int value, SpeedSignContext context) 
     return nullptr;
 }
 
+bool gArrowVisible = false;  // VIETMAP co gui anh mui ten khong
+
 void drawManeuverIcon(Canvas &canvas, Maneuver maneuver, int exit, uint16_t color) {
 #if CONFIG_WAZE_HUD_DISPLAY_CYD_28
     constexpr int cx = 36;
@@ -607,6 +611,23 @@ void drawManeuverIcon(Canvas &canvas, Maneuver maneuver, int exit, uint16_t colo
 #endif
     const int thick = 9;
     if (maneuver == Maneuver::None) return;
+    if (maneuver == Maneuver::AppImage) {
+        bool drawn = false;
+        if (gArrowVisible) {
+            const ArrowMask &arrow = ArrowStore::instance().lock();
+            if (arrow.width != 0) {
+                const assets::AlphaMask mask{arrow.width, arrow.height, arrow.alpha};
+                canvas.alphaMask(cx - arrow.width / 2, roundaboutCenterY - arrow.height / 2, mask, color);
+                drawn = true;
+            }
+            ArrowStore::instance().unlock();
+        }
+        if (!drawn) {  // chua co anh: chi ve diem, khong doan huong
+            canvas.circle(cx, roundaboutCenterY, 14, color, 3);
+            canvas.fillCircle(cx, roundaboutCenterY, 5, color);
+        }
+        return;
+    }
     if (const assets::AlphaMask *asset = maneuverAsset(maneuver)) {
         for (int dy = -2; dy <= 2; dy += 2)   // to dam net
             for (int dx = -2; dx <= 2; dx += 2)
@@ -1164,6 +1185,7 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
 
 void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
                          const SystemStatusSnapshot &systemStatus) {
+    gArrowVisible = state.arrowVisible;
     static unsigned menuDrawn = 0;
     static bool menuShown = false;
     if (menu::isOpen()) {
@@ -1185,41 +1207,6 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
     if (menuShown) {   // vua dong menu: ve lai toan bo
         menuShown = false;
         firstFrame_ = true;
-        monitorWasActive_ = false;
-    }
-    if (personal::kEnableMonitor) {
-        // Che do giam sat: hien thong so may tinh / NAS khi khong co HUD tu dien thoai
-        const MonitorSnapshot mon = MonitorLink::instance().snapshot();
-        const auto otaNow = WifiOtaManager::instance().snapshot();
-        const auto confirmNow = TouchSensor::instance().confirmStatus();
-        const bool hudLive = !MonitorLink::instance().monitorOnly() && state.connected && state.hasProducerState;
-        const bool monitorNow = mon.fresh && !hudLive && !otaNow.active &&
-                                !confirmNow.confirming && !systemStatus.visible;
-        if (monitorNow) {
-            monitor_ = mon;
-            monitorActive_ = true;
-            if (!monitorWasActive_ || mon.version != monitorRenderedVersion_ ||
-                mon.slot != monitorRenderedSlot_) {
-#if CONFIG_WAZE_HUD_DISPLAY_CYD_28
-                renderRegion(layout::MainCluster, state, settings, systemStatus);
-#else
-                renderRegion(layout::Maneuver, state, settings, systemStatus);
-                renderRegion(layout::SpeedCluster, state, settings, systemStatus);
-#endif
-                renderRegion(layout::Alerts, state, settings, systemStatus);
-                renderRegion(layout::Guidance, state, settings, systemStatus);
-                renderRegion(layout::Street, state, settings, systemStatus);
-                monitorRenderedVersion_ = mon.version;
-                monitorRenderedSlot_ = mon.slot;
-            }
-            monitorWasActive_ = true;
-            return;
-        }
-        monitorActive_ = false;
-        if (monitorWasActive_) {
-            monitorWasActive_ = false;
-            firstFrame_ = true;   // ve lai toan bo giao dien HUD
-        }
     }
     const int64_t currentClockMillis = localClockMillis(state);
     const int64_t currentClockSecond = currentClockMillis == INT64_MIN
@@ -1396,7 +1383,7 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
     if (inStatusScreen) {
         const time_t localIdle = idleLocalTime(state);
         if (localIdle != 0) currentIdleMinute = static_cast<int64_t>(localIdle) / 60;
-        if (personal::kEnableMonitor) {
+        if (personal::kEnableWifi) {
             const weather::Data w = weather::snapshot();
             const bool weatherFresh = w.updatedUs != 0 &&
                                       esp_timer_get_time() - w.updatedUs < 3600LL * 1000000LL;
@@ -1581,8 +1568,6 @@ void HudRenderer::renderRegion(const Rect &region, const HudState &state,
         renderOtaConfirm(canvas, region, confirmSnap);
     } else if (systemStatus.visible) {
         renderSystemStatus(canvas, region, systemStatus, settings);
-    } else if (monitorActive_) {
-        renderMonitor(canvas, region, monitor_);
     } else if (!state.connected || !state.hasProducerState) {
         renderStatus(canvas, region, state, settings);
     }
@@ -1844,75 +1829,6 @@ void HudRenderer::renderSystemStatus(Canvas &canvas, const Rect &region,
 #define WAZE_HUD_FIRMWARE_VERSION "2.8.2"
 #endif
 
-void HudRenderer::renderMonitor(Canvas &canvas, const Rect &region, const MonitorSnapshot &monitor) {
-    canvas.clear(colors::Background);
-    const MonitorSlot &m = monitor.slots[monitor.slot];
-    const int ox = -region.x, oy = -region.y;
-    const uint16_t trackColor = colors::rgb565(40, 40, 40);
-
-    auto barColor = [](int value) {
-        return value >= 85 ? colors::Red : value >= 60 ? colors::Amber : colors::Green;
-    };
-    auto row = [&](int y, const char *label, int percent, const char *value, int colorOverride = -1) {
-        canvas.fontText(8 + ox, y + oy, label, assets::kTextMedium, colors::White, 54, false);
-        canvas.fillRect(64 + ox, y + 2 + oy, 150, 18, trackColor);
-        if (percent >= 0)
-            canvas.fillRect(64 + ox, y + 2 + oy, std::min(150, percent * 150 / 100), 18,
-                            colorOverride >= 0 ? static_cast<uint16_t>(colorOverride) : barColor(percent));
-        canvas.fontText(220 + ox, y + oy, value, assets::kTextMedium, colors::White, 96, false);
-    };
-
-    // Tieu de + dong ho
-    const char *title = m.label[0] ? m.label : (monitor.slot == 0 ? "MÁY TÍNH" : monitor.slot == 1 ? "NAS" : "ĐIỆN THOẠI");
-    canvas.fontText(8 + ox, 4 + oy, title, assets::kTextLarge, colors::Cyan, 170, false);
-    if (m.time[0])
-        canvas.fontText(190 + ox, 4 + oy, m.time, assets::kTextLarge, colors::White, 122, true);
-    canvas.fillRect(0 + ox, 34 + oy, 320, 1, colors::Muted);
-
-    char text[32];
-    if (m.cpu >= 0) {
-        if (m.cpuTemp >= 0) std::snprintf(text, sizeof(text), "%d%% %dC", m.cpu, m.cpuTemp);
-        else std::snprintf(text, sizeof(text), "%d%%", m.cpu);
-    } else std::snprintf(text, sizeof(text), "--");
-    row(44, "CPU", m.cpu, text);
-
-    if (m.ram >= 0) {
-        if (m.ramUsedGb >= 0) std::snprintf(text, sizeof(text), "%d%% %.1fG", m.ram, m.ramUsedGb);
-        else std::snprintf(text, sizeof(text), "%d%%", m.ram);
-    } else std::snprintf(text, sizeof(text), "--");
-    row(84, "RAM", m.ram, text);
-
-    if (monitor.slot == 2 && m.battery >= 0) {
-        if (m.batteryTemp >= 0) std::snprintf(text, sizeof(text), "%d%% %dC", m.battery, m.batteryTemp);
-        else std::snprintf(text, sizeof(text), "%d%%", m.battery);
-        const uint16_t batteryColor = m.charging ? colors::Cyan
-            : m.battery <= 20 ? colors::Red : m.battery <= 40 ? colors::Amber : colors::Green;
-        row(124, m.charging ? "SẠC" : "PIN", m.battery, text, batteryColor);
-    } else if (m.gpu >= 0) {
-        if (m.gpuTemp >= 0) std::snprintf(text, sizeof(text), "%d%% %dC", m.gpu, m.gpuTemp);
-        else std::snprintf(text, sizeof(text), "%d%%", m.gpu);
-        row(124, "GPU", m.gpu, text);
-    } else if (m.cpuTemp >= 0) {
-        std::snprintf(text, sizeof(text), "%dC", m.cpuTemp);
-        row(124, "NHIỆT", m.cpuTemp, text);
-    } else {
-        row(124, "GPU", -1, "--");
-    }
-
-    if (m.disk >= 0) std::snprintf(text, sizeof(text), "%d%%", m.disk);
-    else std::snprintf(text, sizeof(text), "--");
-    row(164, "Ổ ĐĨA", m.disk, text);
-
-    canvas.fontText(8 + ox, 204 + oy, "MẠNG", assets::kTextMedium, colors::White, 54, false);
-    if (m.down >= 0 && m.up >= 0) {
-        char net[48];
-        std::snprintf(net, sizeof(net), "Xuống %.1f  Lên %.1f Mb/s", m.down, m.up);
-        canvas.fontText(64 + ox, 204 + oy, net, assets::kTextMedium, colors::Cyan, 250, false);
-    } else {
-        canvas.fontText(64 + ox, 204 + oy, "--", assets::kTextMedium, colors::Muted, 250, false);
-    }
-}
-
 // Mau dong ho theo khung gio: sang xanh -> chieu do, dem xanh duong
 static uint16_t clockColorForHour(int hour) {
     if (hour >= 5 && hour < 8) return colors::rgb565(40, 220, 120);    // xanh la
@@ -1926,9 +1842,9 @@ static uint16_t clockColorForHour(int hour) {
 
 void HudRenderer::renderStatus(Canvas &canvas, const Rect &region, const HudState &state, const DeviceSettings &settings) {
     (void)settings;
-    const weather::Data w = personal::kEnableMonitor ? weather::snapshot() : weather::Data{};
+    const weather::Data w = personal::kEnableWifi ? weather::snapshot() : weather::Data{};
     char ip[16]{};
-    if (personal::kEnableMonitor) MonitorLink::instance().wifiIp(ip, sizeof(ip));
+    if (personal::kEnableWifi) MonitorLink::instance().wifiIp(ip, sizeof(ip));
     char password[48];
     std::snprintf(password, sizeof(password), "MK: %s", personal::kWifiPass);
 
@@ -1939,7 +1855,7 @@ void HudRenderer::renderStatus(Canvas &canvas, const Rect &region, const HudStat
     view.code = w.code;
     view.night = w.night;
     view.place = w.place;
-    if (!personal::kEnableMonitor) {
+    if (!personal::kEnableWifi) {
         view.wifi1 = "Bluetooth";
         view.wifi2 = "WazeHUD";
         view.wifi3 = "";

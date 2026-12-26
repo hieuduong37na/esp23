@@ -40,6 +40,17 @@ QueueHandle_t eventQueue = nullptr;
 std::atomic<uint16_t> connection{BLE_HS_CONN_HANDLE_NONE};
 std::atomic<bool> notifications{false};
 uint16_t rxValueHandle = 0;
+// VIETMAP LIVE: H1 (FFF0) va H50 (FFFF)
+uint16_t vmNotifyHandle[2]{};
+std::atomic<bool> vmSubscribed[2]{};
+uint16_t vmUnused[5]{};
+const ble_uuid16_t kVmServices[] = {BLE_UUID16_INIT(0xFFF0), BLE_UUID16_INIT(0xFFFF)};
+const ble_uuid16_t kVmNotifyH1 = BLE_UUID16_INIT(0xFFF1);
+const ble_uuid16_t kVmWriteH1 = BLE_UUID16_INIT(0xFFF2);
+const ble_uuid16_t kVmWriteH1b = BLE_UUID16_INIT(0xFFF3);
+const ble_uuid16_t kVmNotifyH1b = BLE_UUID16_INIT(0xFFF4);
+const ble_uuid16_t kVmWriteH50 = BLE_UUID16_INIT(0x9ABC);
+const ble_uuid16_t kVmNotifyH50 = BLE_UUID16_INIT(0x1234);
 uint8_t ownAddressType = 0;
 ble_gap_adv_params advertisingParameters{};
 
@@ -48,11 +59,13 @@ bool enqueueControl(BleEventKind kind) {
     return eventQueue && xQueueSend(eventQueue, &event, 0) == pdTRUE;
 }
 
-int accessCallback(uint16_t, uint16_t, ble_gatt_access_ctxt *context, void *) {
+int accessCallback(uint16_t, uint16_t, ble_gatt_access_ctxt *context, void *argument) {
+    const auto family = static_cast<uint8_t>(reinterpret_cast<uintptr_t>(argument));
+    if (family != 0 && context->op == BLE_GATT_ACCESS_OP_READ_CHR) return 0;
     if (context->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
         const uint16_t length = OS_MBUF_PKTLEN(context->om);
         if (length == 0 || length > HLP_MAX_FRAME) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-        BleEvent event{}; event.kind = BleEventKind::Data; event.length = length;
+        BleEvent event{}; event.kind = BleEventKind::Data; event.length = length; event.family = family;
         if (os_mbuf_copydata(context->om, 0, length, event.bytes) != 0) return BLE_ATT_ERR_UNLIKELY;
         if (!eventQueue || xQueueSend(eventQueue, &event, 0) != pdTRUE) {
             ESP_LOGW(kTag, "RX queue full; applying GATT backpressure");
@@ -73,7 +86,25 @@ ble_gatt_chr_def characteristics[] = {
     {&kCapabilities.u, accessCallback, nullptr, nullptr, BLE_GATT_CHR_F_READ, 0, nullptr, nullptr},
     {nullptr, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr},
 };
+#define VM_CHR(uuid, fam, flags, handle) \
+    {&(uuid).u, accessCallback, reinterpret_cast<void *>(static_cast<uintptr_t>(fam)), nullptr, flags, 0, handle, nullptr}
+constexpr ble_gatt_chr_flags kVmIn = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP;
+constexpr ble_gatt_chr_flags kVmOut = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY;
+ble_gatt_chr_def vmH1[] = {
+    VM_CHR(kVmNotifyH1, 1, kVmOut, &vmNotifyHandle[0]),
+    VM_CHR(kVmWriteH1, 1, kVmIn, &vmUnused[0]),
+    VM_CHR(kVmWriteH1b, 1, kVmIn, &vmUnused[1]),
+    VM_CHR(kVmNotifyH1b, 1, kVmOut, &vmUnused[2]),
+    {},
+};
+ble_gatt_chr_def vmH50[] = {
+    VM_CHR(kVmNotifyH50, 2, kVmOut, &vmNotifyHandle[1]),
+    VM_CHR(kVmWriteH50, 2, kVmIn, &vmUnused[3]),
+    {},
+};
 const ble_gatt_svc_def services[] = {
+    {BLE_GATT_SVC_TYPE_PRIMARY, &kVmServices[0].u, nullptr, vmH1},
+    {BLE_GATT_SVC_TYPE_PRIMARY, &kVmServices[1].u, nullptr, vmH50},
     {BLE_GATT_SVC_TYPE_PRIMARY, &kService.u, nullptr, characteristics},
     {0, nullptr, nullptr, nullptr},
 };
@@ -86,6 +117,8 @@ int gapEvent(ble_gap_event *event, void *) {
             if (event->connect.status == 0) {
                 connection.store(event->connect.conn_handle);
                 notifications.store(false);
+                vmSubscribed[0].store(false);
+                vmSubscribed[1].store(false);
                 ESP_LOGI(kTag, "Phone connected, handle=%u", event->connect.conn_handle);
                 enqueueControl(BleEventKind::Connected);
             } else {
@@ -98,10 +131,15 @@ int gapEvent(ble_gap_event *event, void *) {
             ESP_LOGW(kTag, "Phone disconnected, reason=%d", event->disconnect.reason);
             connection.store(BLE_HS_CONN_HANDLE_NONE);
             notifications.store(false);
+            vmSubscribed[0].store(false);
+            vmSubscribed[1].store(false);
             enqueueControl(BleEventKind::Disconnected);
             startAdvertising();
             break;
         case BLE_GAP_EVENT_SUBSCRIBE:
+            for (int i = 0; i < 2; ++i)
+                if (event->subscribe.attr_handle == vmNotifyHandle[i])
+                    vmSubscribed[i].store(event->subscribe.cur_notify != 0);
             if (event->subscribe.attr_handle == rxValueHandle) {
                 notifications.store(event->subscribe.cur_notify != 0);
                 ESP_LOGI(kTag, "RX notifications %s", notifications.load() ? "enabled" : "disabled");
@@ -137,6 +175,13 @@ int startAdvertising() {
     fields.uuids128_is_complete = 1;
     int result = ble_gap_adv_set_fields(&fields);
     if (result != 0) { ESP_LOGE(kTag, "Advertising fields failed: %d", result); return result; }
+    // Dich vu cua VIETMAP LIVE dat trong scan response (goi chinh da day).
+    ble_hs_adv_fields response{};
+    response.uuids16 = kVmServices;
+    response.num_uuids16 = 2;
+    response.uuids16_is_complete = 1;
+    result = ble_gap_adv_rsp_set_fields(&response);
+    if (result != 0) ESP_LOGE(kTag, "Scan response failed: %d", result);
     advertisingParameters = {};
     advertisingParameters.conn_mode = BLE_GAP_CONN_MODE_UND;
     advertisingParameters.disc_mode = BLE_GAP_DISC_MODE_GEN;
@@ -167,7 +212,7 @@ BleTransport &BleTransport::instance() {
 }
 
 esp_err_t BleTransport::init() {
-    eventQueue = xQueueCreate(16, sizeof(BleEvent));
+    eventQueue = xQueueCreate(20, sizeof(BleEvent));
     ESP_RETURN_ON_FALSE(eventQueue != nullptr, ESP_ERR_NO_MEM, kTag, "BLE event queue allocation failed");
     ESP_RETURN_ON_ERROR(nimble_port_init(), kTag, "NimBLE initialization failed");
     ble_svc_gap_init();
@@ -254,6 +299,18 @@ void BleTransport::stop() {
     }
     ble_gap_adv_stop();
     ESP_LOGI(kTag, "BLE advertising and connection stopped for OTA mode");
+}
+
+esp_err_t BleTransport::notifyVietmap(bool h50, const uint8_t *data, std::size_t length) {
+    const uint16_t handle = connection.load();
+    if (handle == BLE_HS_CONN_HANDLE_NONE || !vmSubscribed[h50].load()) return ESP_ERR_INVALID_STATE;
+    for (std::size_t offset = 0; offset < length; offset += 20) {  // goi 20 byte nhu ban Vietmap
+        const std::size_t count = length - offset < 20 ? length - offset : 20;
+        os_mbuf *buffer = ble_hs_mbuf_from_flat(data + offset, count);
+        if (!buffer || ble_gatts_notify_custom(handle, vmNotifyHandle[h50], buffer) != 0) return ESP_FAIL;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return ESP_OK;
 }
 
 }  // namespace waze_hud

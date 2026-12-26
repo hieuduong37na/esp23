@@ -12,6 +12,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
+#include "lwip/ip_addr.h"
 #include "monitor/web_page.h"
 #include "monitor/web_util.h"
 #include "nvs.h"
@@ -26,9 +27,6 @@
 namespace waze_hud {
 namespace {
 constexpr char kTag[] = "MONITOR";
-constexpr int64_t kFreshMs = 5000;
-constexpr int64_t kPageMs = 6000;
-constexpr int kUdpPort = 4210;
 constexpr int64_t kRetryMs = 30000;
 constexpr int64_t kForceConnectWindowMs = 25000;
 constexpr int64_t kApFallbackMs = 25000;
@@ -157,25 +155,18 @@ struct WebHandlers {
         char ssidRaw[33]{};
         char ipRaw[16]{};
         bool hasIp = false;
-        int64_t last[kMonitorSlots];
         portENTER_CRITICAL(&lock);
         std::snprintf(ssidRaw, sizeof(ssidRaw), "%.32s", self.ssid_);
         hasIp = self.gotIp_;
         if (hasIp) std::snprintf(ipRaw, sizeof(ipRaw), "%.15s", self.ip_);
-        for (int i = 0; i < kMonitorSlots; ++i) last[i] = self.lastMs_[i];
         portEXIT_CRITICAL(&lock);
 
         char ssidJson[128];
         web::jsonAppend(ssidJson, sizeof(ssidJson), 0, ssidRaw);
-        const int64_t now = nowMs();
-        const auto fresh = [&](int i) { return (last[i] > 0 && now - last[i] < kFreshMs) ? 1 : 0; };
-        char json[384];
-        std::snprintf(json, sizeof(json),
-                      "{\"sta\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"ap\":%s,\"f\":[%d,%d,%d],"
-                      "\"heap\":%u,\"mode\":%d,\"src\":%d}",
-                      hasIp ? "true" : "false", ssidJson, ipRaw,
-                      apActive ? "true" : "false", fresh(0), fresh(1), fresh(2),
-                      static_cast<unsigned>(esp_get_free_heap_size()), self.mode_, self.source_);
+        char json[256];
+        std::snprintf(json, sizeof(json), "{\"sta\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"ap\":%s,\"heap\":%u}",
+                      hasIp ? "true" : "false", ssidJson, ipRaw, apActive ? "true" : "false",
+                      static_cast<unsigned>(esp_get_free_heap_size()));
         return sendText(req, "application/json", json);
     }
 
@@ -236,24 +227,6 @@ struct WebHandlers {
         return result;
     }
 
-    static esp_err_t mode(httpd_req_t *req) {
-        if (!allowed(req)) return ESP_OK;
-        char body[64];
-        char value[8];
-        if (!readBody(req, body, sizeof(body))) return httpd_resp_send_500(req);
-        MonitorLink &self = link();
-        if (web::getParam(body, "mode", value, sizeof(value))) self.mode_ = std::clamp(std::atoi(value), 0, 2);
-        if (web::getParam(body, "source", value, sizeof(value))) self.source_ = std::clamp(std::atoi(value), 0, 3);
-        nvs_handle_t nvs;
-        if (nvs_open("hudnet", NVS_READWRITE, &nvs) == ESP_OK) {
-            nvs_set_u8(nvs, "mode", static_cast<uint8_t>(self.mode_));
-            nvs_set_u8(nvs, "src", static_cast<uint8_t>(self.source_));
-            nvs_commit(nvs);
-            nvs_close(nvs);
-        }
-        return sendText(req, "text/plain", "OK");
-    }
-
     static esp_err_t forget(httpd_req_t *req) {
         if (!allowed(req)) return ESP_OK;
         MonitorLink &self = link();
@@ -289,7 +262,6 @@ void MonitorLink::startWeb() {
         {.uri = "/api/status", .method = HTTP_GET, .handler = &WebHandlers::status, .user_ctx = nullptr},
         {.uri = "/api/scan", .method = HTTP_GET, .handler = &WebHandlers::scan, .user_ctx = nullptr},
         {.uri = "/api/wifi", .method = HTTP_POST, .handler = &WebHandlers::wifi, .user_ctx = nullptr},
-        {.uri = "/api/mode", .method = HTTP_POST, .handler = &WebHandlers::mode, .user_ctx = nullptr},
         {.uri = "/api/forget", .method = HTTP_POST, .handler = &WebHandlers::forget, .user_ctx = nullptr},
     };
     for (const auto &route : routes) httpd_register_uri_handler(server, &route);
@@ -309,8 +281,7 @@ MonitorLink &MonitorLink::instance() {
 
 bool MonitorLink::hudLive() const {
     const HudState state = HudStateStore::instance().snapshot();
-    // Che do 2: giu WiFi; che do khac: chi can BLE ket noi la nhuong song cho Waze
-    return mode_ != 2 && state.connected;
+    return state.connected;
 }
 
 // ---------------- USB ----------------
@@ -352,15 +323,15 @@ void MonitorLink::usbTask(void *arg) {
     uint8_t buffer[64];
     for (;;) {
         const int count = usb_serial_jtag_read_bytes(buffer, sizeof(buffer), pdMS_TO_TICKS(100));
-        for (int i = 0; i < count; ++i) self->feed(self->usb_, static_cast<char>(buffer[i]), true);
+        for (int i = 0; i < count; ++i) self->feed(self->usb_, static_cast<char>(buffer[i]));
     }
 }
 
-void MonitorLink::feed(LineBuf &buf, char byte, bool fromUsb) {
+void MonitorLink::feed(LineBuf &buf, char byte) {
     if (byte == '\r') return;
     if (byte == '\n') {
         buf.data[buf.length] = 0;
-        if (buf.length > 2) parseLine(buf.data, fromUsb);
+        if (buf.length > 2) parseLine(buf.data);
         buf.length = 0;
         return;
     }
@@ -368,77 +339,14 @@ void MonitorLink::feed(LineBuf &buf, char byte, bool fromUsb) {
     else buf.length = 0;
 }
 
-// ---------------- Phan tich dong ----------------
-void MonitorLink::parseLine(char *line, bool fromUsb) {
-    if (line[0] == 'W' && line[1] == '|') {
-        if (!fromUsb) return;
-        char *ssid = line + 2;
-        char *sep = std::strchr(ssid, '|');
-        if (!sep) return;
-        *sep = 0;
-        setCredentials(ssid, sep + 1);
-        return;
-    }
-    char *save = nullptr;
-    char *token = strtok_r(line, "|", &save);
-    if (!token || std::strcmp(token, "M") != 0) return;
-    token = strtok_r(nullptr, "|", &save);
-    if (!token) return;
-    int index = -1;
-    if (!std::strcmp(token, "PC")) index = 0;
-    else if (!std::strcmp(token, "NAS")) index = 1;
-    else if (!std::strcmp(token, "AND")) index = 2;
-    if (index < 0) return;
-
-    MonitorSlot slot;
-    while ((token = strtok_r(nullptr, "|", &save)) != nullptr) {
-        char *eq = std::strchr(token, '=');
-        if (!eq) continue;
-        *eq = 0;
-        const char *key = token;
-        const char *value = eq + 1;
-        if (!std::strcmp(key, "n")) std::snprintf(slot.label, sizeof(slot.label), "%s", value);
-        else if (!std::strcmp(key, "t")) std::snprintf(slot.time, sizeof(slot.time), "%s", value);
-        else if (!std::strcmp(key, "cpu")) slot.cpu = std::atoi(value);
-        else if (!std::strcmp(key, "ram")) slot.ram = std::atoi(value);
-        else if (!std::strcmp(key, "gpu")) slot.gpu = std::atoi(value);
-        else if (!std::strcmp(key, "cput")) slot.cpuTemp = std::atoi(value);
-        else if (!std::strcmp(key, "gput")) slot.gpuTemp = std::atoi(value);
-        else if (!std::strcmp(key, "dsk")) slot.disk = std::atoi(value);
-        else if (!std::strcmp(key, "bat")) slot.battery = std::atoi(value);
-        else if (!std::strcmp(key, "batt")) slot.batteryTemp = std::atoi(value);
-        else if (!std::strcmp(key, "chg")) slot.charging = std::atoi(value) != 0;
-        else if (!std::strcmp(key, "ramu")) slot.ramUsedGb = std::strtof(value, nullptr);
-        else if (!std::strcmp(key, "dn")) slot.down = std::strtof(value, nullptr);
-        else if (!std::strcmp(key, "up")) slot.up = std::strtof(value, nullptr);
-    }
-    portENTER_CRITICAL(&lock);
-    slots_[index] = slot;
-    lastMs_[index] = nowMs();
-    ++version_;
-    portEXIT_CRITICAL(&lock);
-}
-
-MonitorSnapshot MonitorLink::snapshot() {
-    MonitorSnapshot snap;
-    int64_t last[kMonitorSlots];
-    portENTER_CRITICAL(&lock);
-    for (int i = 0; i < kMonitorSlots; ++i) {
-        snap.slots[i] = slots_[i];
-        last[i] = lastMs_[i];
-    }
-    snap.version = version_;
-    portEXIT_CRITICAL(&lock);
-
-    const int64_t now = nowMs();
-    int fresh[kMonitorSlots];
-    int count = 0;
-    for (int i = 0; i < kMonitorSlots; ++i)
-        if (mode_ != 1 && (source_ == 0 || source_ == i + 1) && last[i] > 0 && now - last[i] < kFreshMs)
-            fresh[count++] = i;
-    snap.fresh = count > 0;
-    if (count > 0) snap.slot = fresh[(now / kPageMs) % count];
-    return snap;
+// ---------------- Lenh qua USB ----------------
+void MonitorLink::parseLine(char *line) {
+    if (line[0] != 'W' || line[1] != '|') return;
+    char *ssid = line + 2;
+    char *sep = std::strchr(ssid, '|');
+    if (!sep) return;
+    *sep = 0;
+    setCredentials(ssid, sep + 1);
 }
 
 // ---------------- WiFi ----------------
@@ -451,18 +359,12 @@ void MonitorLink::loadCredentials() {
     if (nvs_get_str(nvs, "ssid", ssidBuf, &size) != ESP_OK) ssidBuf[0] = 0;
     size = sizeof(passBuf);
     if (nvs_get_str(nvs, "pass", passBuf, &size) != ESP_OK) passBuf[0] = 0;
-    uint8_t modeVal = 0;
-    uint8_t srcVal = 0;
-    const bool hasMode = nvs_get_u8(nvs, "mode", &modeVal) == ESP_OK;
-    const bool hasSrc = nvs_get_u8(nvs, "src", &srcVal) == ESP_OK;
     nvs_close(nvs);
 
     portENTER_CRITICAL(&lock);
     std::snprintf(ssid_, sizeof(ssid_), "%s", ssidBuf);
     std::snprintf(pass_, sizeof(pass_), "%s", passBuf);
     portEXIT_CRITICAL(&lock);
-    if (hasMode) mode_ = std::clamp<int>(modeVal, 0, 2);
-    if (hasSrc) source_ = std::clamp<int>(srcVal, 0, 3);
 }
 
 void MonitorLink::setCredentials(const char *ssid, const char *pass) {
@@ -557,13 +459,11 @@ void MonitorLink::wifiTask(void *arg) {
     bool running = false;
     bool ready = false;
     bool sntpTriggered = false;
-    int sock = -1;
     int64_t nextTry = 0;
     int64_t staStartedAt = 0;
     int64_t gotIpAt = 0;
     int64_t sntpCheckAt = 0;
     int64_t bleCooldownUntil = 0;
-    char buffer[300];
     char ssidCopy[33]{};
     char passCopy[65]{};
 
@@ -576,7 +476,6 @@ void MonitorLink::wifiTask(void *arg) {
 
     for (;;) {
         if (self->suspended_) {
-            if (sock >= 0) { close(sock); sock = -1; }
             running = false;
             sntpTriggered = false;
             vTaskDelay(pdMS_TO_TICKS(500));
@@ -590,7 +489,6 @@ void MonitorLink::wifiTask(void *arg) {
 
         if (self->restartWifi_ && running) {
             self->restartWifi_ = false;
-            if (sock >= 0) { close(sock); sock = -1; }
             esp_wifi_disconnect();
             portENTER_CRITICAL(&lock);
             self->gotIp_ = false;
@@ -662,7 +560,6 @@ void MonitorLink::wifiTask(void *arg) {
                 nextTry = 0;
             }
         } else if (!want && running) {
-            if (sock >= 0) { close(sock); sock = -1; }
             self->stopWeb();
             esp_wifi_disconnect();
             esp_wifi_stop();
@@ -728,49 +625,13 @@ void MonitorLink::wifiTask(void *arg) {
             if (apActive && !apBusy && nowMs() - gotIpAt >= 5000) {
                 disableSoftAp();
             }
-            if (sock < 0) {
-                sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
-                if (sock >= 0) {
-                    sockaddr_in addr{};
-                    addr.sin_family = AF_INET;
-                    addr.sin_port = htons(kUdpPort);
-                    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-                    timeval timeout{0, 300000};
-                    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-                    if (bind(sock, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) {
-                        close(sock);
-                        sock = -1;
-                    }
-                }
-            }
-            if (sock >= 0) {
-                const int n = recvfrom(sock, buffer, sizeof(buffer), 0, nullptr, nullptr);
-                for (int i = 0; i < n; ++i) self->feed(self->udp_, buffer[i], false);
-                if (n > 0) self->feed(self->udp_, '\n', false);
-                continue;
-            }
         } else {
             sntpTriggered = false;
             sntpCheckAt = 0;
             gotIpAt = 0;
-            if (sock >= 0) {
-                close(sock);
-                sock = -1;
-            }
         }
         vTaskDelay(pdMS_TO_TICKS(500));
     }
-}
-
-void MonitorLink::setDisplay(int mode, int source) {
-    mode_ = std::clamp(mode, 0, 2);
-    source_ = std::clamp(source, 0, 3);
-    nvs_handle_t nvs;
-    if (nvs_open("hudnet", NVS_READWRITE, &nvs) != ESP_OK) return;
-    nvs_set_u8(nvs, "mode", static_cast<uint8_t>(mode_));
-    nvs_set_u8(nvs, "src", static_cast<uint8_t>(source_));
-    nvs_commit(nvs);
-    nvs_close(nvs);
 }
 
 }  // namespace waze_hud

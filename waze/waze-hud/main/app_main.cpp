@@ -20,6 +20,7 @@
 #include "monitor/monitor_link.h"
 #include "protocol/hlp_protocol.h"
 #include "sdkconfig.h"
+#include "vietmap/arrow_image.h"
 #include "state/hud_state_store.h"
 #include "system/settings_menu.h"
 #include "system/system_status.h"
@@ -135,7 +136,7 @@ esp_err_t startBuzzer() {
     config.mode = GPIO_MODE_OUTPUT;
     ESP_RETURN_ON_ERROR(gpio_config(&config), kTag, "buzzer setup failed");
     gpio_set_level(static_cast<gpio_num_t>(personal::kBuzzerGpio), 0);
-    return xTaskCreate(buzzerTask, "buzzer", 2048, nullptr, 2, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+    return xTaskCreate(buzzerTask, "buzzer", 2560, nullptr, 2, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 void recordBootReason() {
@@ -233,7 +234,7 @@ esp_err_t startOrientationButton() {
     config.pull_down_en = GPIO_PULLDOWN_DISABLE;
     config.intr_type = GPIO_INTR_DISABLE;
     ESP_RETURN_ON_ERROR(gpio_config(&config), kTag, "orientation/status button setup failed");
-    const BaseType_t created = xTaskCreate(orientationButtonTask, "hud_button", 3584,
+    const BaseType_t created = xTaskCreate(orientationButtonTask, "hud_button", 4096,
                                            nullptr, 3, nullptr);
     return created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
@@ -267,10 +268,10 @@ void uiTask(void *) {
              static_cast<long long>((esp_timer_get_time() - renderStartedUs) / 1000));
     for (;;) {
         // Che do giam sat can tham do 300 ms (du lieu den qua USB/WiFi); tat thi giu nhu firmware goc
-        const TickType_t idle = personal::kEnableMonitor ? pdMS_TO_TICKS(300) : portMAX_DELAY;
+        const TickType_t idle = personal::kEnableWifi ? pdMS_TO_TICKS(300) : portMAX_DELAY;
         const TickType_t timeout = renderer.animationActive() ? pdMS_TO_TICKS(35) : idle;
         const bool received = HudStateStore::instance().receive(state, timeout);
-        if (received || renderer.animationActive() || personal::kEnableMonitor)
+        if (received || renderer.animationActive() || personal::kEnableWifi)
             renderer.render(state, DeviceConfig::instance().snapshot(), SystemStatus::instance().snapshot());
     }
 }
@@ -406,7 +407,7 @@ extern "C" void app_main() {
 #if CONFIG_WAZE_HUD_BOARD_C3_ST7789
     ESP_ERROR_CHECK(startBuzzer());
 #endif
-    if (personal::kEnableMonitor) {
+    if (personal::kEnableWifi) {
         (void)MonitorLink::instance().init();
         // Chi bat dau dong bo gio sau khi WiFi nha da nhan IP
         esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
@@ -419,12 +420,13 @@ extern "C" void app_main() {
 #if CONFIG_WAZE_HUD_DISPLAY_CYD_28 && !CONFIG_WAZE_HUD_BOARD_C3_ST7789
     ESP_ERROR_CHECK(startOverspeedLed());
 #endif
-    ESP_ERROR_CHECK(xTaskCreate(systemStatusTask, "hud_status", 2048, nullptr, 3, nullptr) == pdPASS
+    ESP_ERROR_CHECK(xTaskCreate(systemStatusTask, "hud_status", 3584, nullptr, 3, nullptr) == pdPASS
                         ? ESP_OK : ESP_ERR_NO_MEM);
 
 #if CONFIG_WAZE_HUD_MOCK_MODE
     ESP_ERROR_CHECK(xTaskCreate(mockTask, "hud_mock", 4096, nullptr, 4, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 #else
+    ESP_ERROR_CHECK(ArrowStore::instance().init() ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(BleTransport::instance().init());
     ESP_ERROR_CHECK(HlpProtocol::instance().start());
 #endif

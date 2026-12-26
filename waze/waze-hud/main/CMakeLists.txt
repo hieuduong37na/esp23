@@ -22,8 +22,12 @@ idf_component_register(
         "system/system_status.cpp"
         "ota/wifi_ota_manager.cpp"
         "touch/touch_sensor.cpp"
+        "vietmap/arrow_image.cpp"
+        "vietmap/arrow_mask.cpp"
+        "vietmap/vietmap_decoder.cpp"
+        "vietmap/vietmap_link.cpp"
     INCLUDE_DIRS "."
-    REQUIRES bt esp_adc esp_lcd esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_usb_serial_jtag esp_hw_support nvs_flash ${WAZE_HUD_JSON_COMPONENT} esp_wifi esp_http_server esp_netif app_update esp_http_client
+    REQUIRES bt esp_adc esp_lcd esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_usb_serial_jtag esp_hw_support esp_rom nvs_flash ${WAZE_HUD_JSON_COMPONENT} esp_wifi esp_http_server esp_netif app_update esp_http_client
 )
 
 target_compile_options(${COMPONENT_LIB} PRIVATE

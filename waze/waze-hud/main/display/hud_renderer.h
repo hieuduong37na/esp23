@@ -40,7 +40,6 @@ private:
     void renderAlerts(Canvas &canvas, const HudState &state, const DeviceSettings &settings);
     void renderGuidance(Canvas &canvas, const HudState &state, const DeviceSettings &settings);
     void renderStreet(Canvas &canvas, const HudState &state, const DeviceSettings &settings);
-    void renderMonitor(Canvas &canvas, const Rect &region, const MonitorSnapshot &monitor);
 
     uint16_t *buffer_{nullptr};
     HudState previous_{};
@@ -63,11 +62,6 @@ private:
     bool renderedOverspeedPhase_{false};
     bool clockActive_{false};
     bool firstFrame_{true};
-    bool monitorActive_{false};
-    bool monitorWasActive_{false};
-    uint32_t monitorRenderedVersion_{UINT32_MAX};
-    int monitorRenderedSlot_{-1};
-    MonitorSnapshot monitor_{};
     uint8_t currentAppliedBrightness_{0};
     bool currentAppliedInvert_{false};
     bool previousOtaActive_{false};

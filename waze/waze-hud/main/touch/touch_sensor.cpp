@@ -59,7 +59,7 @@ esp_err_t TouchSensor::init() {
     ESP_RETURN_ON_ERROR(gpio_config(&irqCfg), kTag, "Touch IRQ pin setup failed");
 #endif
 
-    const BaseType_t created = xTaskCreate(taskEntry, "hud_touch", 3072,
+    const BaseType_t created = xTaskCreate(taskEntry, "hud_touch", 4096,
                                            this, 2, nullptr);
     return created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
