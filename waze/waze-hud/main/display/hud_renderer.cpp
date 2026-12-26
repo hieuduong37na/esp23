@@ -1397,26 +1397,6 @@ void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
                       std::strcmp(currentWifiIp, idleRenderedWifiIp_) != 0;
     }
 
-    // Lat so khi sang phut moi (chan UI task khoang 0,5 giay, moi phut 1 lan)
-    if (inStatusScreen && !firstFrame_ && !statusChanged && !otaSnap.active && !confirmSnap.confirming &&
-        idleRenderedMinute_ != INT64_MIN && currentIdleMinute == idleRenderedMinute_ + 1) {
-        constexpr int64_t kFlipUs = 450000;
-        const int64_t startUs = esp_timer_get_time();
-        float progress = 0.0F;
-        while (progress < 1.0F) {
-            progress = std::min(1.0F, static_cast<float>(esp_timer_get_time() - startUs) / kFlipUs);
-            idle::gFlip = progress;
-#if CONFIG_WAZE_HUD_DISPLAY_CYD_28
-            for (const Rect &r : {layout::MainCluster, layout::Alerts, layout::Guidance, layout::Street})
-#else
-            for (const Rect &r : {layout::Maneuver, layout::SpeedCluster, layout::Alerts, layout::Guidance, layout::Street})
-#endif
-                if (r.y < 146 && r.y + r.height > 38) renderRegion(r, state, settings, systemStatus);
-            vTaskDelay(pdMS_TO_TICKS(10));
-        }
-        idle::gFlip = 1.0F;
-    }
-
     bool hudChanged = false;
 #if CONFIG_WAZE_HUD_DISPLAY_CYD_28
     // Giao dien mot man hinh: co thay doi thi ve lai toan bo

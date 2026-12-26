@@ -22,8 +22,7 @@ struct View {
     const char *warning;      // thay cho dong am lich khi mat ket noi (nullptr = khong)
 };
 
-// ---- Dong ho lat lich ----
-inline float gFlip = 1.0F;   // 0..1 = tien do lat, 1 = dung yen
+// ---- Dong ho so ----
 
 // Mat na 1 chu so (bit 3 = cot 0), ve 1 lan roi co gian theo chieu doc khi lat
 struct Mask { int digit = -100; uint64_t row[100] = {}; };
@@ -92,25 +91,16 @@ inline void halfCard(Canvas &c, int x, int y, const Mask &m, bool top, float s, 
     }
 }
 
-inline void flipCard(Canvas &c, int x, int y, int slot, int now, int before) {
-    static Mask cur[4], old[4];
-    const float p = now == before ? 1.0F : gFlip;
+// The so tinh, khong lat: chi giu 1 mat na chu so de tiet kiem RAM
+inline void flipCard(Canvas &c, int x, int y, int now) {
+    static Mask mask;
     const uint16_t bg = colors::White;
-    const uint16_t flap = colors::rgb565(222, 224, 230);  // la dang lat toi hon
-    digit(cur[slot], now);
+    digit(mask, now);
     c.fillRect(x + 3, y - 2, kCardW - 6, 2 * kHalfH + 4, colors::Black);            // vien the
     c.fillRect(x - 2, y + 3, kCardW + 4, 2 * kHalfH - 6, colors::Black);
     c.fillRect(x, y + 1, kCardW, 2 * kHalfH - 2, colors::Black);
-    if (p >= 1.0F) {
-        halfCard(c, x, y, cur[slot], true, 1.0F, bg);
-        halfCard(c, x, y, cur[slot], false, 1.0F, bg);
-    } else {
-        digit(old[slot], before);
-        halfCard(c, x, y, cur[slot], true, 1.0F, bg);
-        halfCard(c, x, y, old[slot], false, 1.0F, bg);
-        if (p < 0.5F) halfCard(c, x, y, old[slot], true, 1.0F - 2.0F * p, flap);
-        else halfCard(c, x, y, cur[slot], false, 2.0F * p - 1.0F, flap);
-    }
+    halfCard(c, x, y, mask, true, 1.0F, bg);
+    halfCard(c, x, y, mask, false, 1.0F, bg);
     c.fillRect(x, y + kHalfH - 1, kCardW, 2, colors::rgb565(150, 150, 150));       // khe ban le
     c.fillRect(x, y + kHalfH - 5, 3, 10, colors::rgb565(150, 150, 150));            // chot trai
     c.fillRect(x + kCardW - 3, y + kHalfH - 5, 3, 10, colors::rgb565(150, 150, 150)); // chot phai
@@ -163,16 +153,10 @@ inline void draw(Canvas &c, int ox, int oy, const View &v) {
     }
 
     const int y = 38 + oy;
-    std::tm prev = t;
-    if (valid && gFlip < 1.0F) {
-        const time_t before = v.localNow - 60;
-        gmtime_r(&before, &prev);
-    }
     const int now[4] = {t.tm_hour / 10, t.tm_hour % 10, t.tm_min / 10, t.tm_min % 10};
-    const int was[4] = {prev.tm_hour / 10, prev.tm_hour % 10, prev.tm_min / 10, prev.tm_min % 10};
     static constexpr int kCardX[4] = {8, 80, 172, 244};
     for (int i = 0; i < 4; ++i)
-        flipCard(c, kCardX[i] + ox, y, i, valid ? now[i] : -1, valid ? was[i] : -1);
+        flipCard(c, kCardX[i] + ox, y, valid ? now[i] : -1);
     c.fillRect(154 + ox, y + 30, 12, 12, colors::Black);
     c.fillRect(154 + ox, y + 66, 12, 12, colors::Black);
 
