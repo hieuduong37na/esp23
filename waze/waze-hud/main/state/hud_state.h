@@ -155,6 +155,9 @@ struct HudState {
     int maneuverDistanceM{-1};
     bool arrowVisible{false};
     bool fromVietmap{false};
+    bool signAhead{false};      // VIETMAP dang gui bien bao thay cho lenh re
+    bool signImage{false};
+    int signDistanceM{-1};
     uint32_t arrowRevision{0};
     int roundaboutExit{0};
 

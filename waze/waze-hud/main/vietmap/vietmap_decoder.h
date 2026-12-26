@@ -3,6 +3,7 @@
 // Portable: no ESP-IDF calls, so tools/host_test covers it on a PC.
 #pragma once
 
+#include "vietmap/sign_tracker.h"
 #include "state/hud_state.h"
 #include "vietmap/hud_codec.h"
 #include <cstddef>
@@ -26,6 +27,7 @@ public:
     const HudState &state() const { return state_; }
 
 private:
+    SignTracker sign_;
     void reset();
     void handleNavigation(const vmhud::Frame &frame, const vmhud::Nav &nav, uint64_t nowMs);
     void handleCameras(const uint8_t *slots, std::size_t size, uint64_t nowMs);

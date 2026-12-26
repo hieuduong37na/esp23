@@ -77,6 +77,7 @@ void VietmapDecoder::reset() {
     // one it drew, which may date from before this reset.
     const uint32_t revision = state_.arrowRevision;
     state_ = {};
+    sign_.reset();
     state_.arrowRevision = revision;
 }
 
@@ -132,6 +133,8 @@ void VietmapDecoder::handleNavigation(const vmhud::Frame &frame, const vmhud::Na
         state_.maneuver = Maneuver::None;
         state_.arrowVisible = false;
         state_.maneuverDistanceM = -1;
+        state_.signAhead = false;
+        sign_.reset();
         state_.nextStreet = {};
         state_.eta = {};
         state_.remainingMinutes = 0;
@@ -140,10 +143,23 @@ void VietmapDecoder::handleNavigation(const vmhud::Frame &frame, const vmhud::Na
         return;
     }
 
-    state_.maneuver = Maneuver::AppImage;
-    state_.arrowVisible = showImage;
-    state_.maneuverDistanceM = static_cast<int>(std::min<uint32_t>(nav.distance, 9999999U));
-    copyText(state_.nextStreet, nav.next, nav.nextSize);
+    const int distance = static_cast<int>(std::min<uint32_t>(nav.distance, 9999999U));
+    state_.signAhead = isSignText(nav.next, nav.nextSize);
+    if (state_.signAhead) {
+        // Bien bao len hang tren; giu lai lenh re va ten duong cua goi re truoc do
+        state_.signImage = showImage;
+        state_.signDistanceM = distance;
+        const int turn = state_.maneuver == Maneuver::AppImage ? state_.maneuverDistanceM : -1;
+        state_.maneuverDistanceM = sign_.signFrame(distance, turn);
+        state_.maneuver = state_.maneuverDistanceM >= 0 ? Maneuver::AppImage : Maneuver::None;
+        if (state_.maneuver == Maneuver::None) state_.nextStreet = {};
+    } else {
+        sign_.turnFrame();
+        state_.maneuver = Maneuver::AppImage;
+        state_.arrowVisible = showImage;
+        state_.maneuverDistanceM = distance;
+        copyText(state_.nextStreet, nav.next, nav.nextSize);
+    }
 
     const uint32_t remainingSeconds = nav.hours * 3600U + nav.minutes * 60U + std::min<uint8_t>(nav.timeThird, 59);
     state_.remainingMinutes = static_cast<int>((remainingSeconds + 30U) / 60U);
@@ -236,6 +252,8 @@ bool VietmapDecoder::tick(uint64_t nowMs) {
     changed |= previousSpeed != state_.speedKmh;
     if (state_.navigationActive && expired(lastNavigationMs_, nowMs, kNavigationFreshMs)) {
         state_.navigationActive = false;
+        state_.signAhead = false;
+        sign_.reset();
         state_.maneuver = Maneuver::None;
         state_.arrowVisible = false;
         state_.nextStreet = {};

@@ -47,6 +47,7 @@ bool maneuverChanged(const HudState &a, const HudState &b) {
            a.maneuverDistanceM != b.maneuverDistanceM ||
            a.roundaboutExit != b.roundaboutExit ||
            a.arrowVisible != b.arrowVisible || a.arrowRevision != b.arrowRevision ||
+           a.signAhead != b.signAhead || a.signDistanceM != b.signDistanceM || a.signImage != b.signImage ||
            !sameText(a.nextStreet, b.nextStreet);
 }
 
@@ -589,6 +590,10 @@ const assets::ColorBitmap *speedLimitAsset(int value, SpeedSignContext context) 
     return nullptr;
 }
 
+bool gSignAhead = false;
+// Ban sao mui ten re gan nhat (2 bit/diem ~1 KB): ve lai khi anh bi thay bang bien bao
+uint8_t gTurnBits[(kArrowMaxSide * kArrowMaxSide + 3) / 4];
+int gTurnW = 0, gTurnH = 0;
 bool gArrowVisible = false;  // VIETMAP co gui anh mui ten khong
 
 void drawManeuverIcon(Canvas &canvas, Maneuver maneuver, int exit, uint16_t color) {
@@ -613,14 +618,24 @@ void drawManeuverIcon(Canvas &canvas, Maneuver maneuver, int exit, uint16_t colo
     if (maneuver == Maneuver::None) return;
     if (maneuver == Maneuver::AppImage) {
         bool drawn = false;
-        if (gArrowVisible) {
+        if (gArrowVisible && !gSignAhead) {
             const ArrowMask &arrow = ArrowStore::instance().lock();
-            if (arrow.width != 0) {
+            if (arrow.width != 0 && !arrow.sign) {
+                gTurnW = arrow.width;
+                gTurnH = arrow.height;
+                std::memset(gTurnBits, 0, sizeof(gTurnBits));
+                for (int k = 0; k < gTurnW * gTurnH; ++k) gTurnBits[k / 4] |= (arrow.alpha[k] >> 6) << (2 * (k % 4));
                 const assets::AlphaMask mask{arrow.width, arrow.height, arrow.alpha};
                 canvas.alphaMask(cx - arrow.width / 2, roundaboutCenterY - arrow.height / 2, mask, color);
                 drawn = true;
             }
             ArrowStore::instance().unlock();
+        } else if (gSignAhead && gTurnW > 0) {
+            for (int k = 0; k < gTurnW * gTurnH; ++k) {
+                if (((gTurnBits[k / 4] >> (2 * (k % 4))) & 3) < 2) continue;
+                canvas.fillRect(cx - gTurnW / 2 + k % gTurnW, roundaboutCenterY - gTurnH / 2 + k / gTurnW, 1, 1, color);
+            }
+            drawn = true;
         }
         if (!drawn) {  // chua co anh: chi ve diem, khong doan huong
             canvas.circle(cx, roundaboutCenterY, 14, color, 3);
@@ -1027,10 +1042,7 @@ int gAlertScroll = 0;   // do dich (px) cua hang canh bao khi chay ngang
 constexpr int kVmSignMarker = -777;  // canh bao gia: bien bao VIETMAP gui bang anh
 
 bool vietmapSignShown(const HudState &state) {
-    if (!state.fromVietmap || state.maneuver != Maneuver::AppImage || !state.arrowVisible) return false;
-    const bool sign = ArrowStore::instance().lock().sign;
-    ArrowStore::instance().unlock();
-    return sign;
+    return state.fromVietmap && state.navigationActive && state.signAhead;
 }
 
 // Ve anh bien bao (RGB332) thanh hinh tron duong kinh side
@@ -1041,8 +1053,11 @@ void drawVietmapSign(Canvas &canvas, int left, int top, int side) {
             const int dx = 2 * x - side + 1, dy = 2 * y - side + 1;
             if (dx * dx + dy * dy > side * side) continue;
             const uint8_t v = image.alpha[(y * image.height / side) * image.width + x * image.width / side];
-            canvas.fillRect(left + x, top + y, 1, 1,
-                            colors::rgb565((v >> 5) * 255 / 7, ((v >> 2) & 7) * 255 / 7, (v & 3) * 85));
+            if (image.sign)
+                canvas.fillRect(left + x, top + y, 1, 1,
+                                colors::rgb565((v >> 5) * 255 / 7, ((v >> 2) & 7) * 255 / 7, (v & 3) * 85));
+            else if (v >= 96)
+                canvas.fillRect(left + x, top + y, 1, 1, colors::White);
         }
     }
     ArrowStore::instance().unlock();
@@ -1083,7 +1098,7 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     const bool over = firmwareOverspeed(state, settings) || state.overSpeed;
     const int speed = std::max(0, static_cast<int>(state.speedKmh));
     const bool signFrame = vietmapSignShown(state);  // goi "chi duong" thuc ra la bien sap toi
-    const bool navigating = !signFrame && state.navigationActive && state.maneuver != Maneuver::None;
+    const bool navigating = state.navigationActive && state.maneuver != Maneuver::None;
 
     // Ten duong tiep theo (cot trai, ve truoc de phan ben phai che chu chay du)
     if (navigating && state.nextStreet[0] != 0) {
@@ -1100,7 +1115,7 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
         alerts[count] = AlertState{};
         alerts[count].kind = AlertKind::Hazard;
         alerts[count].valueKmh = kVmSignMarker;
-        alerts[count].distanceM = state.maneuverDistanceM;
+        alerts[count].distanceM = state.signDistanceM;
         ++count;
     }
     // O trai: bien gan nhat, dung yen. O phai: cac bien con lai, tu 2 bien tro len thi chay trai -> phai
@@ -1115,7 +1130,7 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     }
     if (nearest < 0) nearest = 0;
     auto drawUpcoming = [&](const AlertState &a, int x) {
-        if (a.valueKmh == kVmSignMarker)
+        if (a.valueKmh == kVmSignMarker && state.signImage)
             drawVietmapSign(canvas, x + 2 + ox, 9 + oy, 42);
         else if (a.kind == AlertKind::SpeedDrop && a.valueKmh > 0)
             sign(x + 23, 30, 22, 4, red, a.valueKmh, colors::Black, 0.65F);
@@ -1150,7 +1165,7 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
         const auto &font = canvas.fontTextWidth(text, assets::kTextLarge) <= 86 ? assets::kTextLarge
                                                                                 : assets::kTextMedium;
         label(111, 112, 86, text, font, colors::White);
-    } else if (!gResidential && !state.noPassingZone) {
+    } else if (!gResidential && !state.noPassingZone && !signFrame) {
         label(78, 126, 146, "Chưa dẫn đường", assets::kTextMedium, colors::Muted);
     }
 
@@ -1172,7 +1187,7 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     label(288, 166, 64, "km/h", assets::kTextMedium, over ? red : colors::Muted);
 
     // 8. ETA
-    if (!signFrame && state.navigationActive && state.eta[0] != 0) {
+    if (state.navigationActive && state.eta[0] != 0) {
         std::snprintf(text, sizeof(text), "ETA %s", state.eta.data());
         label(290, 181, 60, text, assets::kTextSmall, green);
     }
@@ -1220,6 +1235,8 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
 void HudRenderer::render(const HudState &state, const DeviceSettings &settings,
                          const SystemStatusSnapshot &systemStatus) {
     gArrowVisible = state.arrowVisible;
+    gSignAhead = state.signAhead;
+    if (!state.connected) gTurnW = 0;
 
     static unsigned menuDrawn = 0;
     static bool menuShown = false;
