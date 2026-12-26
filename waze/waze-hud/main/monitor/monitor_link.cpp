@@ -31,6 +31,8 @@ constexpr int64_t kRetryMs = 30000;
 constexpr int64_t kForceConnectWindowMs = 25000;
 constexpr int64_t kApFallbackMs = 25000;
 constexpr int64_t kBleCooldownMs = 15000;
+constexpr uint32_t kMinFreeHeap = 10000;   // duoi muc nay BLE khong con du RAM
+constexpr int64_t kLowHeapRetryMs = 120000;
 
 portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 volatile int64_t forceConnectUntilMs = 0;
@@ -485,6 +487,11 @@ void MonitorLink::wifiTask(void *arg) {
         snapshotCreds();
         const bool live = self->hudLive();
         if (live) bleCooldownUntil = nowMs() + kBleCooldownMs;
+        // RAM qua thap: tat WiFi de giu Bluetooth
+        if (running && esp_get_free_heap_size() < kMinFreeHeap) {
+            ESP_LOGW(kTag, "RAM thap (%u) -> tat WiFi", static_cast<unsigned>(esp_get_free_heap_size()));
+            bleCooldownUntil = nowMs() + kLowHeapRetryMs;
+        }
         const bool want = !live && nowMs() >= bleCooldownUntil;
 
         if (self->restartWifi_ && running) {
@@ -572,6 +579,12 @@ void MonitorLink::wifiTask(void *arg) {
             self->connecting_ = false;
             sntpTriggered = false;
             gotIpAt = 0;
+        }
+
+        // Tra lai toan bo RAM cua WiFi khi dien thoai dang noi (hoac thieu RAM)
+        if (!want && !running && ready && esp_wifi_deinit() == ESP_OK) {
+            ready = false;
+            ESP_LOGW(kTag, "Da giai phong WiFi, free heap=%u", static_cast<unsigned>(esp_get_free_heap_size()));
         }
 
         // Neu da qua 25s khong vao duoc WiFi nha thi tu mo them AP WazeHUD-Setup de cau hinh
