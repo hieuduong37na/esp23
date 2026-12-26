@@ -4,7 +4,7 @@
 
 namespace waze_hud::personal {
 // === CONG TAC TINH NANG: bat tung cai de tim cai gay loi ===
-constexpr bool kEnableWifi    = true;    // WiFi: gio, thoi tiet, trang cai dat
+constexpr bool kEnableWifi    = false;   // TAT: WiFi + BLE cung chay thi het RAM (con ~2 KB)
 constexpr bool kBlePairing    = false;   // true = bat ghep doi "Just Works" + luu khoa BLE
 
 constexpr char kOwnerName[]  = "HIEU DUONG";      // ten / logo tren man hinh cho

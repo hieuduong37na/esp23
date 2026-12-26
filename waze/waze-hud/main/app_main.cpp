@@ -434,7 +434,7 @@ extern "C" void app_main() {
     ESP_ERROR_CHECK(xTaskCreate(stableBootTask, "boot_stable", 2048, nullptr, 2, nullptr) == pdPASS
                         ? ESP_OK : ESP_ERR_NO_MEM);
 
-    ESP_LOGI("APP", "Startup complete; free internal=%lu, PSRAM=%lu",
+    ESP_LOGW("APP", "Startup complete; free internal=%lu, PSRAM=%lu",
              static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
              static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
 }

@@ -25,7 +25,7 @@ extern "C" void ble_store_config_init(void) __attribute__((weak));
 namespace waze_hud {
 namespace {
 constexpr char kTag[] = "BLE";
-constexpr char kDeviceName[] = "WazeHUD";
+constexpr char kDeviceName[] = "VIETMAP-HUD";
 
 const ble_uuid128_t kService = BLE_UUID128_INIT(
     0x01,0x00,0x4c,0x50,0x4c,0x48,0x9d,0x9a,0x48,0x4c,0x6e,0x4d,0x01,0x00,0x7e,0x8a);
@@ -119,7 +119,7 @@ int gapEvent(ble_gap_event *event, void *) {
                 notifications.store(false);
                 vmSubscribed[0].store(false);
                 vmSubscribed[1].store(false);
-                ESP_LOGI(kTag, "Phone connected, handle=%u", event->connect.conn_handle);
+                ESP_LOGW(kTag, "Phone connected, handle=%u", event->connect.conn_handle);
                 enqueueControl(BleEventKind::Connected);
             } else {
                 ESP_LOGW(kTag, "Connection failed, status=%d", event->connect.status);
@@ -170,23 +170,26 @@ int startAdvertising() {
     fields.name = reinterpret_cast<const uint8_t *>(kDeviceName);
     fields.name_len = sizeof(kDeviceName) - 1;
     fields.name_is_complete = 1;
-    fields.uuids128 = const_cast<ble_uuid128_t *>(&kService);
-    fields.num_uuids128 = 1;
-    fields.uuids128_is_complete = 1;
+    // Goi chinh giong het ban VietmapHUD-C3 goc: ten + dich vu FFF0/FFFF.
+    fields.uuids16 = kVmServices;
+    fields.num_uuids16 = 2;
+    fields.uuids16_is_complete = 1;
     int result = ble_gap_adv_set_fields(&fields);
     if (result != 0) { ESP_LOGE(kTag, "Advertising fields failed: %d", result); return result; }
-    // Dich vu cua VIETMAP LIVE dat trong scan response (goi chinh da day).
+    // UUID 128-bit cua Waze dat trong scan response (Waze tim theo UUID).
     ble_hs_adv_fields response{};
-    response.uuids16 = kVmServices;
-    response.num_uuids16 = 2;
-    response.uuids16_is_complete = 1;
+    response.uuids128 = const_cast<ble_uuid128_t *>(&kService);
+    response.num_uuids128 = 1;
+    response.uuids128_is_complete = 1;
     result = ble_gap_adv_rsp_set_fields(&response);
     if (result != 0) ESP_LOGE(kTag, "Scan response failed: %d", result);
     advertisingParameters = {};
     advertisingParameters.conn_mode = BLE_GAP_CONN_MODE_UND;
     advertisingParameters.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    advertisingParameters.itvl_min = BLE_GAP_ADV_ITVL_MS(100);  // app chi quet khoang 10 giay
+    advertisingParameters.itvl_max = BLE_GAP_ADV_ITVL_MS(150);
     result = ble_gap_adv_start(ownAddressType, nullptr, BLE_HS_FOREVER, &advertisingParameters, gapEvent, nullptr);
-    if (result == 0) ESP_LOGI(kTag, "Advertising as %s", kDeviceName);
+    if (result == 0) ESP_LOGW(kTag, "Advertising as %s", kDeviceName);
     else ESP_LOGE(kTag, "Advertising start failed: %d", result);
     return result;
 }
