@@ -87,6 +87,7 @@ void VietmapDecoder::connected() {
     heartbeatSpeed_ = {};
     navigationSpeed_ = {};
     lastFrameMs_ = lastNavigationMs_ = lastCameraMs_ = lastLimitMs_ = 0;
+    state_.fromVietmap = true;
 }
 
 void VietmapDecoder::disconnected() {

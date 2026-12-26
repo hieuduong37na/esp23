@@ -154,6 +154,7 @@ struct HudState {
     Maneuver secondManeuver{Maneuver::None};
     int maneuverDistanceM{-1};
     bool arrowVisible{false};
+    bool fromVietmap{false};
     uint32_t arrowRevision{0};
     int roundaboutExit{0};
 

@@ -1091,14 +1091,16 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
         canvas.fontText(x + 52 + ox, 30 - assets::kTextLarge.lineHeight / 2 + oy, text, assets::kTextLarge,
                         alertDistanceColor(a.distanceM, colors::White), -1, false);
     };
+    // VIETMAP: bien sap toi gan nhat hien to o o chi duong (de len mui ten), khong o hang tren
+    const bool alertInSlot = state.fromVietmap && total > 0;
     const int others = total - 1;
     for (int i = 0, k = 0; i < total; ++i) {
         if (i == nearest) continue;
-        const int x = others > 1 ? (k * 160 + gAlertScroll) % (others * 160) : 160;
+        const int x = others > 1 ? (k * 160 + gAlertScroll) % (others * 160) : (alertInSlot ? 0 : 160);
         ++k;
         if (x < 320) drawUpcoming(alerts[list[i]], x + 8);
     }
-    if (total > 0) {
+    if (total > 0 && !alertInSlot) {
         box(0, 0, 160, 60, dark);   // che bien dang chay
         drawUpcoming(alerts[list[nearest]], 8);
         if (others > 0) box(158, 10, 2, 42, line);
@@ -1108,7 +1110,15 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     box(156, 74, 2, bottomY - 84, line);
 
     // Cot trai: mui ten + khoang cach, hoac gio khi khong dan duong
-    if (navigating) {
+    if (alertInSlot) {
+        const AlertState &a = alerts[list[nearest]];
+        if (a.kind == AlertKind::SpeedDrop && a.valueKmh > 0)
+            sign(78, 102, 36, 6, red, a.valueKmh, colors::Black, 0.9F);
+        else
+            drawAlertIcon(canvas, 78 + ox, 102 + oy, 36, a, true);
+        formatDistance(a.distanceM, text, sizeof(text));
+        label(78, 150, 146, text, assets::kTextLarge, alertDistanceColor(a.distanceM, colors::White));
+    } else if (navigating) {
         canvas.setTranslation(settings.offsetX + 2 + ox, settings.offsetY + 37 + oy);
         drawManeuverIcon(canvas, state.maneuver, state.roundaboutExit, colors::White);
         canvas.setTranslation(settings.offsetX, settings.offsetY);
@@ -1148,7 +1158,7 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     int n = 0;
     if (gResidential) kinds[n++] = AlertKind::ResidentialStart;
     if (state.noPassingZone) kinds[n++] = AlertKind::NoPassing;
-    const bool bottomSigns = navigating && n > 0;    // khong dan duong: bien len o dan duong
+    const bool bottomSigns = (navigating || alertInSlot) && n > 0;    // khong dan duong: bien len o dan duong
     const int width = bottomSigns ? 107 : 320;       // be rong o gio + duong (ben trai)
     const int center = width / 2;
     box(0, bottomY, 320, 240 - bottomY, panel);
@@ -1165,7 +1175,7 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     canvas.fontText(x + ox, 226 - assets::kTextMedium.lineHeight / 2 + oy, name, assets::kTextMedium,
                     state.signalStale ? colors::Amber : colors::White, -1, false);
 
-    if (!navigating) {
+    if (!navigating && !alertInSlot) {
         for (int i = 0; i < n; ++i) {
             AlertState current{};
             current.kind = kinds[i];
