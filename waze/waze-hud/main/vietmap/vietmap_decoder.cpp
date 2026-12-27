@@ -120,7 +120,9 @@ void VietmapDecoder::handleNavigation(const vmhud::Frame &frame, const vmhud::Na
         if (length == 1) {
             showImage = imageUsable_ && frame.payload[5] == 1;
         } else {
-            imageUsable_ = imageHandler_ && imageHandler_(frame.payload + 5, length, context_);
+            const int kind = imageHandler_ ? imageHandler_(frame.payload + 5, length, context_) : 0;
+            imageUsable_ = kind != 0;
+            imageSign_ = kind == 2;
             if (imageUsable_) ++state_.arrowRevision;
             showImage = imageUsable_;
         }
@@ -144,7 +146,7 @@ void VietmapDecoder::handleNavigation(const vmhud::Frame &frame, const vmhud::Na
     }
 
     const int distance = static_cast<int>(std::min<uint32_t>(nav.distance, 9999999U));
-    state_.signAhead = isSignText(nav.next, nav.nextSize);
+    state_.signAhead = (showImage && imageSign_) || isSignText(nav.next, nav.nextSize);
     if (state_.signAhead) {
         // Bien bao len hang tren; giu lai lenh re va ten duong cua goi re truoc do
         state_.signImage = showImage;

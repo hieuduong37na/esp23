@@ -1189,7 +1189,7 @@ void drawClassicHud(Canvas &canvas, const Rect &region, const HudState &state, c
     // 8. ETA
     if (state.navigationActive && state.eta[0] != 0) {
         std::snprintf(text, sizeof(text), "ETA %s", state.eta.data());
-        label(290, 181, 60, text, assets::kTextSmall, green);
+        label(283, 181, 74, text, assets::kTextSmall, green);
     }
 
     // 9. Khung duoi: co bien hien tai thi gio + duong ben trai, bien ben phai; khong co thi chiem ca khung

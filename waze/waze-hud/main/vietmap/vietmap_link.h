@@ -16,7 +16,10 @@ public:
 private:
     static void frameEntry(const vmhud::Frame &frame, void *context);
     VietmapDecoder decoder_{[](const uint8_t *jpeg, std::size_t size, void *) {
-        return ArrowStore::instance().decode(jpeg, size);
+        if (!ArrowStore::instance().decode(jpeg, size)) return 0;
+        const bool sign = ArrowStore::instance().lock().sign;
+        ArrowStore::instance().unlock();
+        return sign ? 2 : 1;
     }, nullptr};
     vmhud::Receiver<5120> receiver_;
     bool h50_{false};

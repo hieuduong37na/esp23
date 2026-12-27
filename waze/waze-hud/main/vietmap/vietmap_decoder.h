@@ -14,7 +14,8 @@ namespace waze_hud {
 class VietmapDecoder {
 public:
     // Returns whether the picture could be turned into an arrow.
-    using ImageHandler = bool (*)(const uint8_t *jpeg, std::size_t size, void *context);
+    // Tra ve 0: loi anh, 1: mui ten, 2: bien bao (co vien do)
+    using ImageHandler = int (*)(const uint8_t *jpeg, std::size_t size, void *context);
 
     VietmapDecoder(ImageHandler handler, void *context) : imageHandler_(handler), context_(context) {}
 
@@ -43,6 +44,7 @@ private:
     ImageHandler imageHandler_;
     void *context_;
     bool imageUsable_{false};
+    bool imageSign_{false};
     SpeedSample heartbeatSpeed_{};
     SpeedSample navigationSpeed_{};
     uint64_t lastFrameMs_{0};

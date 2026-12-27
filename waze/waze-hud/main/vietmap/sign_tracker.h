@@ -5,12 +5,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 
 namespace waze_hud {
 
+// Chu di kem khi o dan duong dang chua bien bao thay cho lenh re
 inline bool isSignText(const uint8_t *text, std::size_t size) {
-    static constexpr char kPrefix[] = "S\xE1\xBA\xAFp ";  // "Sắp "
-    return size >= sizeof(kPrefix) - 1 && std::memcmp(text, kPrefix, sizeof(kPrefix) - 1) == 0;
+    for (const char *prefix : {"Sắp ", "Tốc độ "}) {
+        const std::size_t n = std::strlen(prefix);
+        if (size >= n && std::memcmp(text, prefix, n) == 0) return true;
+    }
+    return false;
 }
 
 class SignTracker {
